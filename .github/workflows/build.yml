@@ -1,0 +1,32 @@
+name: Test and build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # The Electron binary is only needed to run the app, not to test or package it.
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm test
+      - run: npm run package:win
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Porchlight-win32-x64
+          path: dist/Porchlight-win32-x64
+          retention-days: 7
