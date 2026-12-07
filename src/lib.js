@@ -199,8 +199,14 @@ function sortGroups(groups) {
 
 // The same providers publish a 48-hour guide beside the lists; their playlists do not name it.
 function apiGuideUrl(url) {
+  return apiGuideUrls(url)[0] || '';
+}
+// Both of the guides such providers publish: 48 hours, then 7 days.
+function apiGuideUrls(url) {
   const base = apiListBase(url);
-  return base ? base.replace(/\/api\/list\//i, '/api/epg/') + '/lite.xml.gz' : '';
+  if (!base) return [];
+  const epg = base.replace(/\/api\/list\//i, '/api/epg/');
+  return [epg + '/lite.xml.gz', epg + '/full.xml.gz'];
 }
 
-module.exports = { apiGuideUrl, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };
+module.exports = { apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };

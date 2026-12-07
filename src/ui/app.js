@@ -183,18 +183,24 @@ async function browser(kind, title, container, makeNode) {
     if (state.offset < state.total && container.scrollTop + container.clientHeight > container.scrollHeight - 600) load(false);
   });
 
-  const choose = (button, group, favourites) => {
-    state.group = group; state.favourites = favourites;
+  // One choice at a time: everything, favourites, a genre or a category.
+  const choose = (button, pick) => {
+    Object.assign(state, { group: '', genre: '', favourites: false }, pick);
     groupColumn.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === button));
     load(true);
   };
-  const entry = (label, n, group, favourites = false) => {
-    const b = el('button', { onclick: () => choose(b, group, favourites) }, el('span', {}, label), n !== null && el('span', { className: 'dim' }, String(n)));
+  const entry = (label, n, pick) => {
+    const b = el('button', { onclick: () => choose(b, pick) }, el('span', {}, label), n !== null && el('span', { className: 'dim' }, n.toLocaleString()));
     return b;
   };
-  const all = entry('All', null, '');
+  const heading = text => el('div', { className: 'heading' }, text);
+  const all = entry('All', null, {});
   all.classList.add('on');
-  groupColumn.append(all, entry('★ Favourites', null, '', true), ...groups.map(g => entry(g.name, g.count, g.name)));
+  const byYear = groups.length && groups.every(g => /\b(19|20)\d\d\b/.test(g.name) || g.name === 'Other');
+  groupColumn.append(...[all, entry('★ Favourites', null, { favourites: true }),
+    genres.length ? heading('Genres') : null, genres.map(g => entry(g.name, g.count, { genre: String(g.id) })),
+    groups.length && kind !== 'live' ? heading(byYear ? 'Years' : 'Categories') : null,
+    groups.map(g => entry(g.name, g.count, { group: g.name }))].flat().filter(Boolean));
 
   let timer;
   const search = el('input', { type: 'search', placeholder: `Filter ${title.toLowerCase()}`, oninput: e => {
@@ -203,10 +209,6 @@ async function browser(kind, title, container, makeNode) {
   } });
   const menus = [];
   if (kind !== 'live') {
-    if (genres.length) {
-      menus.push(el('select', { title: 'Genre', onchange: e => { state.genre = e.target.value; load(true); } },
-        el('option', { value: '' }, 'All genres'), genres.map(g => el('option', { value: String(g.id) }, `${g.name} (${g.count.toLocaleString()})`))));
-    }
     const sort = el('select', { title: 'Sort', onchange: e => { state.sort = e.target.value; api.setPref({ key: `sort.${kind}`, value: state.sort }); load(true); } },
       el('option', { value: 'added' }, 'Recently added'), el('option', { value: 'year' }, 'Newest first'), el('option', { value: 'az' }, 'A to Z'));
     sort.value = state.sort;

@@ -240,3 +240,11 @@ describe('apiGuideUrl', () => {
     assert.equal(lib.apiGuideUrl('http://tv.example.invalid/get.php?username=u&password=p'), '');
   });
 });
+
+describe('apiGuideUrls', () => {
+  test('gives the 48-hour guide, then the 7-day guide', () => {
+    assert.deepEqual(lib.apiGuideUrls('https://tv.example.invalid/api/list/someone/secret/m3u8'),
+      ['https://tv.example.invalid/api/epg/someone/secret/lite.xml.gz', 'https://tv.example.invalid/api/epg/someone/secret/full.xml.gz']);
+    assert.deepEqual(lib.apiGuideUrls('https://tv.example.invalid/get.php?username=a'), []);
+  });
+});

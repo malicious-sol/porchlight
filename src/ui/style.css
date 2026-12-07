@@ -31,6 +31,7 @@ h2 { font-size:16px; margin:22px 0 10px; }
 .groups { width:210px; flex:none; overflow:auto; border-right:1px solid var(--line); padding:8px; }
 .groups button { display:flex; justify-content:space-between; gap:8px; width:100%; text-align:left; background:none; border-color:transparent; padding:7px 10px; }
 .groups button.on { background:var(--raise); color:var(--accent); }
+.groups .heading { margin:14px 10px 4px; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:18px 14px; align-content:start; }
 .browse .grid { padding:18px; }
 .card { position:relative; min-width:0; }
