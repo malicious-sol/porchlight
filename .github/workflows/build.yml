@@ -27,7 +27,7 @@ jobs:
 
   # Pull requests: build the installer to try out. Nothing is published.
   installer:
-    if: github.event_name != 'push'
+    if: github.event_name == 'pull_request'
     needs: test
     runs-on: windows-latest
     timeout-minutes: 20
@@ -47,15 +47,22 @@ jobs:
           path: dist/Porchlight-Setup-*.exe
           retention-days: 7
 
-  # main: when package.json has a version that has no release yet, build it and publish it as a
-  # GitHub Release. Installed copies of Porchlight pick it up from there.
+  # main (or a manual run): when package.json has a version whose release is missing or incomplete,
+  # build it and publish it as a GitHub Release. Installed copies of Porchlight update from there.
+  # The release stays a draft until every file is uploaded, so the app never sees half a release.
   release:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: windows-latest
     timeout-minutes: 20
+    concurrency: release
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -64,12 +71,10 @@ jobs:
           cache: npm
       - name: Check whether this version is already released
         id: check
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
-          if gh api "repos/${{ github.repository }}/releases/tags/v$version" > /dev/null 2>&1; then
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx latest.yml; then
             echo "v$version is already released; nothing to publish."
             echo "publish=no" >> "$GITHUB_OUTPUT"
           else
@@ -80,6 +85,17 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - if: steps.check.outputs.publish == 'yes'
-        run: npx electron-builder --win nsis --x64 --publish always
+        run: npm run dist:win
+      - if: steps.check.outputs.publish == 'yes'
+        name: Publish the release
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          files=("dist/Porchlight-Setup-$VERSION.exe" "dist/Porchlight-Setup-$VERSION.exe.blockmap" "dist/latest.yml")
+          ls -l "${files[@]}"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --draft --title "$VERSION" --notes-file build/release-notes.md --target "$GITHUB_SHA"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --draft=false --latest --notes-file build/release-notes.md
