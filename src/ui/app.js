@@ -264,10 +264,25 @@ async function settingsPage() {
 
 // ---------- player ----------
 const video = $('#video');
+const START_TIMEOUT = 15000;   // nothing playing by then: the channel is probably offline
+const STALL_TIMEOUT = 12000;   // stuck loading this long after it was playing: reconnect
+const MAX_RECONNECTS = 4;
 let playing = null, engine = null, attempt = 0, lastSaved = 0;
+let session = null;            // { item, worked: the engine that played it, reconnects }
+let watchdog = 0, healthy = 0;
+
+function note(text, ...buttons) {
+  const box = $('#playerNote');
+  box.replaceChildren(...(text ? [el('p', {}, text)] : []), ...(text && buttons.length ? [el('div', { className: 'actions' }, buttons)] : []));
+  box.hidden = !text;
+}
+const tryAgain = () => el('button', { onclick: () => playing && begin(playing) }, 'Try again');
+const vlcButton = () => el('button', { onclick: openInVlc }, 'Open in VLC');
 
 function stopEngine() {
   attempt++;
+  clearTimeout(watchdog);
+  clearTimeout(healthy);
   if (engine) { try { engine.destroy(); } catch { /* already gone */ } engine = null; }
   video.removeAttribute('src');
   video.load();
@@ -281,22 +296,70 @@ function methods(item) {
   return item.kind === 'live' ? ['hls', 'mpegts', 'native'] : ['native', 'hls', 'mpegts'];
 }
 
+// A link with no file ending can be an HLS playlist or a never-ending MPEG-TS stream. hls.js would
+// wait 20 seconds, three times, for such a stream to finish loading before giving up, so look at the
+// first bytes and stop at once if they are not a playlist. hls.js does not retry a status of 0.
+const hlsConfig = {
+  xhrSetup(xhr, url, context) {
+    if (!context || context.type !== 'manifest') return;
+    const sniff = () => {
+      let head;
+      // trimStart also drops a byte-order mark.
+      try { head = xhr.responseText.slice(0, 32).trimStart(); } catch { return; }
+      if (head.length < 7) return;
+      xhr.removeEventListener('progress', sniff);
+      if (!head.startsWith('#EXTM3U')) xhr.abort();
+    };
+    xhr.addEventListener('progress', sniff);
+  },
+};
+
+function begin(item) {
+  session = { item, worked: null, reconnects: 0 };
+  note('');
+  start(item, methods(item));
+}
+
+// Tries each engine in turn until one plays. Once one has played, problems reconnect with that engine.
 function start(item, queue) {
   stopEngine();
-  const mine = attempt;
+  const mine = attempt, s = session;
   const method = queue.shift();
   if (!method) {
-    $('#playerNote').textContent = 'This stream will not play in the app. The channel may be offline, or it uses a video or audio format the built-in player lacks. Try "Open in VLC".';
-    $('#playerNote').hidden = false;
-    return;
+    return note('This stream will not play in the app. The channel may be offline, or it uses a video or audio format the built-in player lacks.', tryAgain(), vlcButton());
   }
   let failed = false;
-  const fail = () => { if (!failed && mine === attempt) { failed = true; start(item, queue); } };
+  const fail = () => {
+    if (failed || mine !== attempt) return;
+    failed = true;
+    if (s.worked) reconnect(item); else start(item, queue);
+  };
+  watchdog = setTimeout(() => {
+    if (mine !== attempt) return;
+    if (s.worked) return fail();
+    stopEngine();
+    note('Nothing is coming through. The channel may be offline, or your provider may be busy.', tryAgain(), vlcButton());
+  }, START_TIMEOUT);
   video.onerror = fail;
+  video.onended = () => { if (item.kind === 'live') fail(); };
   video.onloadedmetadata = () => { if (item.position > 5 && item.kind !== 'live') video.currentTime = item.position; };
+  video.onplaying = () => {
+    if (mine !== attempt) return;
+    clearTimeout(watchdog);
+    clearTimeout(healthy);
+    s.worked = method;
+    note('');
+    healthy = setTimeout(() => { s.reconnects = 0; }, 60000);
+  };
+  video.onwaiting = () => {
+    if (mine !== attempt || !s.worked) return;
+    clearTimeout(watchdog);
+    clearTimeout(healthy);
+    watchdog = setTimeout(fail, STALL_TIMEOUT);
+  };
   if (method === 'hls' && window.Hls && Hls.isSupported()) {
     let recovered = false;
-    engine = new Hls();
+    engine = new Hls(hlsConfig);
     engine.on(Hls.Events.ERROR, (_e, data) => {
       if (!data.fatal) return;
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; engine.recoverMediaError(); }
@@ -315,6 +378,19 @@ function start(item, queue) {
   video.play().catch(() => {});
 }
 
+function reconnect(item) {
+  const s = session;
+  if (item.kind !== 'live' && video.currentTime > 5) item.position = video.currentTime;
+  stopEngine();
+  if (s.reconnects >= MAX_RECONNECTS) {
+    return note('The stream keeps dropping. Your connection or your provider may be having trouble.', tryAgain(), vlcButton());
+  }
+  s.reconnects++;
+  note(`Lost the stream. Reconnecting (${s.reconnects} of ${MAX_RECONNECTS})…`);
+  const mine = attempt;
+  setTimeout(() => { if (mine === attempt) start(item, [s.worked]); }, 1000 * s.reconnects);
+}
+
 function saveProgress() {
   if (!playing || playing.kind === 'live' || !Number.isFinite(video.duration) || !video.currentTime) return Promise.resolve();
   return api.progress({ id: playing.id, position: video.currentTime, duration: video.duration });
@@ -326,20 +402,39 @@ async function play(id) {
   await saveProgress();
   playing = item;
   $('#player').hidden = false;
-  $('#playerNote').hidden = true;
   $('#playing').textContent = item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name;
   $('#next').hidden = !item.nextId;
-  start(item, methods(item));
+  begin(item);
 }
 
 async function closePlayer() {
   await saveProgress();
   playing = null;
+  session = null;
   stopEngine();
+  note('');
   $('#player').hidden = true;
   if (document.fullscreenElement) await document.exitFullscreen();
   await api.fullscreen(false);
   if (page === 'home' || openShow) await current();
+}
+
+// Many accounts allow one stream at a time, so close ours before VLC connects.
+async function openInVlc() {
+  const item = playing;
+  if (!item) return;
+  await saveProgress();
+  if (item.kind !== 'live' && video.currentTime > 5) item.position = video.currentTime;
+  stopEngine();
+  note('Opening in VLC…');
+  await new Promise(resolve => setTimeout(resolve, 1000));   // give the provider a moment to notice
+  if (playing !== item) return;
+  if (await api.vlc(item.id)) {
+    note('Playing in VLC.', el('button', { onclick: () => begin(item) }, 'Play here instead'));
+  } else {
+    toast('VLC was not found. Install it from videolan.org and try again.');
+    begin(item);
+  }
 }
 
 video.addEventListener('timeupdate', () => {
@@ -354,11 +449,7 @@ window.addEventListener('beforeunload', () => { saveProgress(); });
 $('#back').onclick = closePlayer;
 $('#next').onclick = () => playing && play(playing.nextId);
 $('#full').onclick = () => api.fullscreen();
-$('#vlc').onclick = async () => {
-  if (!playing) return;
-  if (await api.vlc(playing.id)) { video.pause(); toast('Opened in VLC.'); }
-  else toast('VLC was not found. Install it from videolan.org and try again.');
-};
+$('#vlc').onclick = openInVlc;
 document.addEventListener('keydown', e => {
   if ($('#player').hidden) return;
   if (e.key === 'Escape') closePlayer();
