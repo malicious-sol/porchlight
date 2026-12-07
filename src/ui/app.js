@@ -259,7 +259,8 @@ async function settingsPage() {
       el('h2', {}, 'Library'),
       el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
-      el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`)) : null)));
+      el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
+      summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes by itself every 12 hours.`) : null) : null)));
 }
 
 // ---------- player ----------

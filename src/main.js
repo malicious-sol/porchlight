@@ -6,12 +6,18 @@ const lib = require('./lib');
 
 const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is cached to disk
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
+const GUIDE_MAX_AGE = 12 * 3600000;      // the guide keeps 36 hours, so refresh it well before it runs out
+const GUIDE_CHECK_EVERY = 30 * 60000;
 
 let win, ses;
 let unresolvedHost = '';                 // host name only, never the full link
 let config = null;                       // { url, epgUrl, extra: [], userAgent }
 let user = { favourites: [], progress: {} };
-let items = [], byId = new Map(), shows = new Map(), guide = {}, status = { loadedAt: 0, notes: [] };
+let items = [], byId = new Map(), shows = new Map(), guide = {};
+let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
+let playlistEpg;                         // guide link named by the playlist itself; undefined until known
+let refreshing = false, guideJob = null;
+let generation = 0;                      // bumped when the library is replaced or forgotten, so late background work is dropped
 
 const file = name => path.join(app.getPath('userData'), name);
 const canEncrypt = () => safeStorage.isEncryptionAvailable();
@@ -28,6 +34,7 @@ function loadSecret(name) {
   try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(file(name)))); } catch { return null; }
 }
 const saveUser = () => writeAtomic('user.json', JSON.stringify(user));
+const saveLibrary = () => saveSecret('library.bin', { items, guide, status, playlistEpg });
 
 function index(list) {
   items = list;
@@ -61,6 +68,13 @@ const reason = e => String(e && e.message || e).replace(/https?:\/\/\S+/g, '[lin
 
 async function refresh() {
   if (!config) throw new Error('Add your playlist link first.');
+  refreshing = true;
+  try { return await refreshLibrary(); } finally { refreshing = false; }
+}
+
+async function refreshLibrary() {
+  const gen = ++generation;
+  const stillCurrent = () => { if (gen !== generation) throw new Error('Stopped because your login was changed or removed.'); };
   const notes = [], entries = [];
   const main = await playlist(config.url).catch(e => { throw new Error('Could not load the playlist: ' + reason(e)); });
   if (!main.entries.length) throw new Error('That link did not return any channels. Check it and try again.');
@@ -101,21 +115,49 @@ async function refresh() {
   // Extras go first so their movie/series labels win when the same link is also in the main list.
   append(entries, extras);
   append(entries, main.entries);
+  stillCurrent();
   index(lib.buildLibrary(entries));
+  playlistEpg = main.epg;
 
   guide = {};
-  const epg = config.epgUrl || main.epg;
-  if (epg) {
-    try {
-      const res = await request(epg, 300000);
-      guide = await lib.parseXmltv(res.body, items.filter(i => i.kind === 'live'));
-      notes.push(`Guide: ${Object.keys(guide).length} channels have listings`);
-    } catch (e) { notes.push('Guide could not be loaded: ' + reason(e)); }
-  } else notes.push('No guide link yet. Add your EPG link in Settings to see listings.');
-
-  status = { loadedAt: Date.now(), notes };
-  saveSecret('library.bin', { items, guide, status });
+  status.guideAt = 0;                    // if the guide fails now, the background check tries again soon
+  const fresh = await fetchGuide();
+  stillCurrent();
+  applyGuide(fresh);
+  status = { ...status, loadedAt: Date.now(), notes };
+  saveLibrary();
   return summary();
+}
+
+async function fetchGuide() {
+  const epg = config.epgUrl || playlistEpg;
+  if (!epg) return { guide: {}, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
+  try {
+    const res = await request(epg, 300000);
+    const fresh = await lib.parseXmltv(res.body, items.filter(i => i.kind === 'live'));
+    return { guide: fresh, note: `Guide: ${Object.keys(fresh).length} channels have listings` };
+  } catch (e) { return { guide: null, note: 'Guide could not be loaded: ' + reason(e) }; }
+}
+
+// A failed download keeps whatever guide we already had.
+function applyGuide(result) {
+  if (result.guide) { guide = result.guide; status.guideAt = Date.now(); }
+  status.guideNote = result.note;
+}
+
+// Runs in the background at start-up and every half hour. Libraries saved by 1.0.2 did not keep
+// the playlist's own guide link, so those get one full refresh instead.
+function refreshGuideIfStale() {
+  if (!config || !items.length || refreshing || guideJob) return;
+  if (Date.now() - (status.guideAt || 0) < GUIDE_MAX_AGE) return;
+  const gen = generation;
+  guideJob = (async () => {
+    if (playlistEpg === undefined && !config.epgUrl) return refresh();
+    const result = await fetchGuide();
+    if (gen !== generation) return;
+    applyGuide(result);
+    saveLibrary();
+  })().catch(() => { /* noted in status; tried again at the next check */ }).finally(() => { guideJob = null; });
 }
 
 function summary() {
@@ -123,7 +165,8 @@ function summary() {
     configured: !!config,
     canRemember: canEncrypt(),
     loadedAt: status.loadedAt,
-    notes: status.notes,
+    guideAt: status.guideAt,
+    notes: [...status.notes, status.guideNote].filter(Boolean),
     counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size },
   };
 }
@@ -190,7 +233,9 @@ const handlers = {
   refresh,
   settings: () => ({ hasUrl: !!config, epgUrl: config?.epgUrl || '', extra: (config?.extra || []).join('\n'), userAgent: config?.userAgent || '' }),
   async forget() {
-    config = null; guide = {}; status = { loadedAt: 0, notes: [] }; index([]);
+    generation++;
+    config = null; guide = {}; playlistEpg = undefined; index([]);
+    status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
     user = { favourites: [], progress: {} };
     for (const n of ['config.bin', 'library.bin', 'user.json']) fs.rmSync(file(n), { force: true });
     await ses.clearCache();
@@ -297,7 +342,14 @@ else {
     applyUserAgent();
     try { user = { ...user, ...JSON.parse(fs.readFileSync(file('user.json'), 'utf8')) }; } catch { /* first run */ }
     const cached = config && loadSecret('library.bin');
-    if (cached) { index(cached.items); guide = cached.guide; status = cached.status; }
+    if (cached) {
+      index(cached.items);
+      guide = cached.guide;
+      playlistEpg = cached.playlistEpg;
+      status = { guideAt: 0, guideNote: '', ...cached.status };
+      // 1.0.2 kept the guide's status line with the other notes.
+      if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
+    }
     for (const [name, fn] of Object.entries(handlers)) {
       ipcMain.handle(name, async (_e, arg) => {
         try { return { ok: true, value: await fn(arg) }; }
@@ -305,6 +357,8 @@ else {
       });
     }
     createWindow();
+    setTimeout(refreshGuideIfStale, 5000);
+    setInterval(refreshGuideIfStale, GUIDE_CHECK_EVERY);
   });
   app.on('window-all-closed', () => app.quit());
 }
