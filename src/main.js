@@ -172,7 +172,7 @@ function startUpdates() {
   updater.on('update-available', i => setUpdate({ state: 'downloading', next: i.version, percent: 0, checkedAt: Date.now() }));
   updater.on('download-progress', p => setUpdate({ state: 'downloading', percent: Math.floor(p.percent) }));
   updater.on('update-downloaded', i => setUpdate({ state: 'ready', next: i.version, percent: 100 }));
-  updater.on('error', e => setUpdate({ state: 'error', error: reason(e).split('\n')[0].slice(0, 200) }));
+  updater.on('error', updateFailed);
   setUpdate({ state: 'idle' });
   setTimeout(checkForUpdates, 15000);
   setInterval(checkForUpdates, UPDATE_CHECK_EVERY);
@@ -180,8 +180,17 @@ function startUpdates() {
 
 function checkForUpdates() {
   if (!updater || update.state === 'downloading' || update.state === 'ready') return update;
-  updater.checkForUpdates().catch(e => setUpdate({ state: 'error', error: reason(e) }));
+  updater.checkForUpdates().catch(updateFailed);
   return update;
+}
+
+// The updater's errors carry whole HTTP responses. A release that is missing or still uploading
+// just means there is nothing to install yet; anything else gets one short line.
+function updateFailed(e) {
+  const text = reason(e);
+  if (/latest\.yml|No published versions|\b404\b/i.test(text)) return setUpdate({ state: 'current', checkedAt: Date.now() });
+  const offline = /ERR_(INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NETWORK_CHANGED|CONNECTION|TIMED_OUT)/.test(text);
+  setUpdate({ state: 'error', error: offline ? 'no internet connection.' : text.split(/\n|\s+at\s|\(/)[0].trim().slice(0, 120) });
 }
 
 async function request(url, ms = 180000) {
