@@ -1,18 +1,31 @@
-const { app, BrowserWindow, ipcMain, session, safeStorage, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, session, safeStorage, Menu, net, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const lib = require('./lib');
+const { MetaStore } = require('./meta');
 
 const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is cached to disk
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 const GUIDE_MAX_AGE = 12 * 3600000;      // the guide keeps 36 hours, so refresh it well before it runs out
 const GUIDE_CHECK_EVERY = 30 * 60000;
+const UPDATE_CHECK_EVERY = 6 * 3600000;
 
 let win, ses;
 let unresolvedHost = '';                 // host name only, never the full link
-let config = null;                       // { url, epgUrl, extra: [], userAgent }
-let user = { favourites: [], progress: {} };
+let config = null;                       // { url, epgUrl, extra: [], userAgent, tmdbKey }
+let meta = null;                         // TMDB posters and details, see meta.js
+let metaIndex = new Map();               // TMDB title key -> ids of the movies and shows it belongs to
+let user = { favourites: [], progress: {}, prefs: {} };
+const SORTS = ['added', 'year', 'az'];
+const DEFAULT_SORT = { movie: 'year', show: 'az' };
+// Pages Settings may open in the browser. Nothing else leaves the app.
+const LINKS = {
+  'tmdb-api': 'https://www.themoviedb.org/settings/api',
+  'tmdb': 'https://www.themoviedb.org/',
+  'releases': 'https://github.com/malicious-sol/porchlight/releases',
+};
+let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, rebuilt with the library
 let items = [], byId = new Map(), shows = new Map(), guide = {};
 let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
 let playlistEpg;                         // guide link named by the playlist itself; undefined until known
@@ -38,6 +51,7 @@ const saveLibrary = () => saveSecret('library.bin', { items, guide, status, play
 
 function index(list) {
   items = list;
+  sortedCache = new Map();
   byId = new Map(items.map(i => [i.id, i]));
   shows = new Map();
   for (const i of items) {
@@ -48,6 +62,126 @@ function index(list) {
     s.episodes.push(i);
   }
   for (const s of shows.values()) s.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+  metaIndex = new Map();
+  const add = (k, id) => { const l = metaIndex.get(k); if (l) l.push(id); else metaIndex.set(k, [id]); };
+  for (const i of items) if (i.kind === 'movie') add(MetaStore.titleKey('movie', metaName(i)), i.id);
+  for (const s of shows.values()) add(MetaStore.titleKey('tv', s.name), s.id);
+}
+
+// ---------- TMDB details ----------
+const metaKind = i => i.kind === 'movie' ? 'movie' : 'tv';
+// Providers that file movies under "Movies 2024" leave the year out of the title, so add it back
+// for the TMDB search: it tells remakes apart.
+function metaName(i) {
+  if (i.kind === 'series') return i.show;
+  const year = i.kind === 'movie' && !/\((19|20)\d\d\)/.test(i.name) && lib.yearOf(i.group);
+  return year ? `${i.name} (${year})` : i.name;
+}
+const yearFor = i => lib.yearOf(i.name) || lib.yearOf(i.group) || (metaFor(i) || {}).y || 0;
+const metaFor = i => meta && i && i.kind !== 'live' ? meta.get(metaKind(i), metaName(i)) : null;
+
+// Queues every movie and show that has no details yet, newest additions first.
+function lookUpAll() {
+  if (!meta || !config || !config.tmdbKey) return;
+  meta.want([
+    ...items.filter(i => i.kind === 'movie').map(i => ['movie', metaName(i)]),
+    ...[...shows.values()].map(s => ['tv', s.name]),
+  ]);
+}
+
+async function fetchJson(url, headers) {
+  const res = await net.fetch(url, { headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(20000) });
+  return { status: res.status, body: res.status === 200 ? await res.json() : null };
+}
+
+function startMeta() {
+  meta = new MetaStore(file('meta.json'), fetchJson);
+  // Tell the window about new posters so cards fill in as they arrive.
+  meta.onChange(keys => {
+    for (const k of sortedCache.keys()) if (k.endsWith('|year')) sortedCache.delete(k);
+    const posters = {};
+    for (const k of keys) {
+      for (const id of metaIndex.get(k) || []) {
+        const i = lookup(id), m = metaFor(i);
+        if (m && m.p && !i.logo) posters[id] = meta.poster(m);
+      }
+    }
+    if (Object.keys(posters).length && win && !win.isDestroyed()) win.webContents.send('posters', posters);
+  });
+  if (config && config.tmdbKey) { meta.setKey(config.tmdbKey); lookUpAll(); }
+}
+
+function details(i) {
+  const m = metaFor(i), kind = metaKind(i);
+  return {
+    ...view(i),
+    year: yearFor(i) || null,
+    rating: m && m.r ? m.r : null,
+    overview: m ? m.o : '',
+    genres: m ? meta.genreNames(kind, m) : [],
+    backdrop: m ? meta.backdrop(m) : '',
+    poster: i.logo || (m ? meta.poster(m, 'w500') : ''),
+  };
+}
+
+function metaStatus() {
+  if (!meta || !config || !config.tmdbKey) return { hasKey: false };
+  const movies = items.filter(i => i.kind === 'movie');
+  return {
+    hasKey: true,
+    state: meta.state,
+    pending: meta.pending(),
+    found: { movie: movies.filter(i => metaFor(i)).length, show: [...shows.values()].filter(s => metaFor(s)).length },
+    total: { movie: movies.length, show: shows.size },
+  };
+}
+
+// Library items that are on TMDB's trending list this week, in trending order.
+function trending(kind) {
+  const ids = (meta && meta.data.trending[kind === 'movie' ? 'movie' : 'tv']) || [];
+  if (!ids.length) return [];
+  const rank = new Map(ids.map((id, n) => [id, n]));
+  const found = [], seen = new Set();
+  for (const i of pool(kind)) {
+    const m = metaFor(i);
+    if (m && rank.has(m.t) && !seen.has(m.t)) { seen.add(m.t); found.push([rank.get(m.t), i]); }
+  }
+  return found.sort((a, b) => a[0] - b[0]).map(x => x[1]);
+}
+
+// ---------- updates ----------
+// New versions are published as GitHub Releases of the app's public repository. An installed copy
+// downloads one in the background and installs it when Porchlight closes, or at once on request.
+let updater = null;
+let update = { state: 'off', version: app.getVersion(), next: '', percent: 0, checkedAt: 0, error: '' };
+
+function setUpdate(change) {
+  update = { ...update, ...change };
+  if (win && !win.isDestroyed()) win.webContents.send('update', update);
+}
+
+function startUpdates() {
+  // Only the installed app can update itself; a copy unzipped by hand or run from source cannot.
+  if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return setUpdate({ state: 'not-installed' });
+  try { updater = require('electron-updater').autoUpdater; }
+  catch { return setUpdate({ state: 'not-installed' }); }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('checking-for-update', () => setUpdate({ state: 'checking', error: '' }));
+  updater.on('update-not-available', () => setUpdate({ state: 'current', checkedAt: Date.now() }));
+  updater.on('update-available', i => setUpdate({ state: 'downloading', next: i.version, percent: 0, checkedAt: Date.now() }));
+  updater.on('download-progress', p => setUpdate({ state: 'downloading', percent: Math.floor(p.percent) }));
+  updater.on('update-downloaded', i => setUpdate({ state: 'ready', next: i.version, percent: 100 }));
+  updater.on('error', e => setUpdate({ state: 'error', error: reason(e).split('\n')[0].slice(0, 200) }));
+  setUpdate({ state: 'idle' });
+  setTimeout(checkForUpdates, 15000);
+  setInterval(checkForUpdates, UPDATE_CHECK_EVERY);
+}
+
+function checkForUpdates() {
+  if (!updater || update.state === 'downloading' || update.state === 'ready') return update;
+  updater.checkForUpdates().catch(e => setUpdate({ state: 'error', error: reason(e) }));
+  return update;
 }
 
 async function request(url, ms = 180000) {
@@ -126,12 +260,15 @@ async function refreshLibrary() {
   applyGuide(fresh);
   status = { ...status, loadedAt: Date.now(), notes };
   saveLibrary();
+  lookUpAll();
   return summary();
 }
 
+const guideLink = () => config && (config.epgUrl || playlistEpg || lib.apiGuideUrl(config.url));
+
 async function fetchGuide() {
-  const epg = config.epgUrl || playlistEpg;
-  if (!epg) return { guide: {}, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
+  const epg = guideLink();
+  if (!epg) return { guide: null, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
   try {
     const res = await request(epg, 300000);
     const fresh = await lib.parseXmltv(res.body, items.filter(i => i.kind === 'live'));
@@ -152,7 +289,7 @@ function refreshGuideIfStale() {
   if (Date.now() - (status.guideAt || 0) < GUIDE_MAX_AGE) return;
   const gen = generation;
   guideJob = (async () => {
-    if (playlistEpg === undefined && !config.epgUrl) return refresh();
+    if (playlistEpg === undefined && !guideLink()) return refresh();
     const result = await fetchGuide();
     if (gen !== generation) return;
     applyGuide(result);
@@ -165,17 +302,24 @@ function summary() {
     configured: !!config,
     canRemember: canEncrypt(),
     loadedAt: status.loadedAt,
-    guideAt: status.guideAt,
+    guideAt: guideLink() ? status.guideAt : 0,
     notes: [...status.notes, status.guideNote].filter(Boolean),
     counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size },
+    pictures: {
+      live: items.filter(i => i.kind === 'live' && i.logo).length,
+      movie: items.filter(i => i.kind === 'movie' && i.logo).length,
+      show: [...shows.values()].filter(s => s.logo).length,
+    },
   };
 }
 
 // Only what the screen needs. Stream links stay in this process until something is played.
 function view(i) {
   const fav = user.favourites.includes(i.id);
-  if (i.kind === 'show') return { id: i.id, kind: 'show', name: i.name, logo: i.logo, count: i.episodes.length, fav };
-  const v = { id: i.id, kind: i.kind, name: i.name, logo: i.logo, group: i.group, fav };
+  const logo = i.logo || (i.kind !== 'live' && meta && meta.poster(metaFor(i))) || '';
+  if (i.kind === 'show') return { id: i.id, kind: 'show', name: i.name, logo, year: yearFor(i) || null, count: i.episodes.length, fav };
+  const v = { id: i.id, kind: i.kind, name: i.name, logo, group: i.group, fav };
+  if (i.kind === 'movie') v.year = yearFor(i) || null;
   if (i.kind === 'series') Object.assign(v, { show: i.show, showId: i.showId, season: i.season, episode: i.episode });
   if (i.kind === 'live') {
     const now = Date.now(), list = guide[i.id] || [];
@@ -187,7 +331,13 @@ function view(i) {
   return v;
 }
 
-const pool = kind => kind === 'show' ? [...shows.values()] : items.filter(i => i.kind === kind);
+function pool(kind, sort) {
+  const base = kind === 'show' ? [...shows.values()] : items.filter(i => i.kind === kind);
+  if (kind === 'live' || !SORTS.includes(sort) || sort === 'added') return base;
+  const key = `${kind}|${sort}`;
+  if (!sortedCache.has(key)) sortedCache.set(key, lib.sortTitles(base, sort, yearFor));
+  return sortedCache.get(key);
+}
 const lookup = id => byId.get(id) || shows.get(id);
 
 function nextEpisode(item) {
@@ -225,34 +375,68 @@ const handlers = {
     }
     if (!url) throw new Error('Paste your M3U link.');
     const previous = config;
-    config = { url, epgUrl, extra, userAgent: clean(input.userAgent) };
+    config = { url, epgUrl, extra, userAgent: clean(input.userAgent), tmdbKey: previous ? previous.tmdbKey : '' };
     applyUserAgent();
     try { const s = await refresh(); saveSecret('config.bin', config); return s; }
     catch (e) { config = previous; applyUserAgent(); throw e; }
   },
   refresh,
-  settings: () => ({ hasUrl: !!config, epgUrl: config?.epgUrl || '', extra: (config?.extra || []).join('\n'), userAgent: config?.userAgent || '' }),
+  settings: () => ({ hasUrl: !!config, epgUrl: config?.epgUrl || '', extra: (config?.extra || []).join('\n'), userAgent: config?.userAgent || '', tmdb: metaStatus() }),
+  async setTmdbKey(key) {
+    if (!config) throw new Error('Add your playlist link first.');
+    key = String(key || '').trim();
+    if (key && !(await meta.test(key))) throw new Error('TMDB did not accept that key. Copy the "API Key" or the "API Read Access Token" from your TMDB settings.');
+    config = { ...config, tmdbKey: key };
+    saveSecret('config.bin', config);
+    meta.setKey(key);
+    lookUpAll();
+    return metaStatus();
+  },
   async forget() {
     generation++;
     config = null; guide = {}; playlistEpg = undefined; index([]);
     status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
-    user = { favourites: [], progress: {} };
+    user = { favourites: [], progress: {}, prefs: {} };
     for (const n of ['config.bin', 'library.bin', 'user.json']) fs.rmSync(file(n), { force: true });
+    meta.setKey('');
+    meta.clear();
     await ses.clearCache();
     return summary();
   },
-  home: () => ({
-    continueWatching: continueWatching(),
-    favourites: user.favourites.map(lookup).filter(Boolean).map(view),
-  }),
+  home() {
+    if (meta) meta.pump();               // keeps the trending lists fresh
+    const cw = continueWatching();
+    const rows = {
+      continueWatching: cw,
+      favourites: user.favourites.map(lookup).filter(Boolean).map(view),
+      trendingMovies: trending('movie').slice(0, 24).map(view),
+      trendingShows: trending('show').slice(0, 24).map(view),
+      newestMovies: pool('movie', 'year').slice(0, 24).map(view),
+      newestShows: pool('show', 'year').slice(0, 24).map(view),
+    };
+    // The big picture at the top: what you were watching, else the top trending title.
+    const first = [...cw.map(v => lookup(v.kind === 'series' ? v.showId : v.id)), ...trending('movie'), ...trending('show')]
+      .find(i => i && metaFor(i) && metaFor(i).b);
+    return { ...rows, hero: first ? details(first) : null };
+  },
   groups(kind) {
     const m = new Map();
     for (const i of pool(kind)) m.set(i.group, (m.get(i.group) || 0) + 1);
-    return [...m].map(([name, count]) => ({ name, count }));
+    const list = [...m].map(([name, count]) => ({ name, count }));
+    return kind === 'live' ? list : lib.sortGroups(list);   // live keeps the provider's order
   },
-  list({ kind, group, query, favourites, offset = 0, limit = 120 }) {
-    let l = pool(kind);
+  genres(kind) {
+    if (!meta || kind === 'live') return [];
+    const counts = new Map();
+    for (const i of pool(kind)) for (const g of (metaFor(i) || {}).g || []) counts.set(g, (counts.get(g) || 0) + 1);
+    const names = meta.data.genres[kind === 'movie' ? 'movie' : 'tv'] || {};
+    return [...counts].filter(([id]) => names[id]).map(([id, count]) => ({ id, name: names[id], count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+  list({ kind, group, genre, query, favourites, sort, offset = 0, limit = 120 }) {
+    let l = pool(kind, sort);
     if (group) l = l.filter(i => i.group === group);
+    if (genre) l = l.filter(i => ((metaFor(i) || {}).g || []).includes(+genre));
     if (favourites) l = l.filter(i => user.favourites.includes(i.id));
     if (query) {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -262,7 +446,16 @@ const handlers = {
   },
   show(id) {
     const s = shows.get(id);
-    return s ? { ...view(s), episodes: s.episodes.map(view) } : null;
+    return s ? { ...details(s), episodes: s.episodes.map(view) } : null;
+  },
+  details(id) {
+    const i = lookup(id);
+    return i && i.kind !== 'live' ? details(i) : null;
+  },
+  // Titles on screen without details are looked up first.
+  want(ids) {
+    if (!meta || !config || !config.tmdbKey) return;
+    meta.want(ids.map(lookup).filter(i => i && i.kind !== 'live').map(i => [metaKind(i), metaName(i)]), true);
   },
   guide: id => (guide[id] || []).filter(p => p.stop > Date.now()).slice(0, 12),
   favourite(id) {
@@ -286,6 +479,12 @@ const handlers = {
     user.progress[id] = { pos: position, dur: duration, done, at: Date.now() };
     saveUser();
   },
+  prefs: () => ({ 'sort.movie': DEFAULT_SORT.movie, 'sort.show': DEFAULT_SORT.show, ...user.prefs }),
+  setPref({ key, value }) {
+    if (!/^sort\.(movie|show)$/.test(key) || !SORTS.includes(value)) throw new Error('Unknown setting.');
+    user.prefs = { ...user.prefs, [key]: value };
+    saveUser();
+  },
   dismiss(id) {
     const i = byId.get(id);
     const ids = i && i.kind === 'series' ? shows.get(i.showId).episodes.map(e => e.id) : [id];
@@ -302,6 +501,14 @@ const handlers = {
     return true;
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
+  openLink(which) { if (LINKS[which]) shell.openExternal(LINKS[which]); },
+  updateStatus: () => update,
+  checkForUpdates,
+  installUpdate() {
+    if (update.state !== 'ready') throw new Error('No update is ready yet.');
+    saveUser();
+    setImmediate(() => updater.quitAndInstall(true, true));   // silent install, then start again
+  },
 };
 
 function applyUserAgent() { ses.setUserAgent(config?.userAgent || DEFAULT_UA); }
@@ -349,6 +556,8 @@ else {
       status = { guideAt: 0, guideNote: '', ...cached.status };
       // 1.0.2 kept the guide's status line with the other notes.
       if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
+      // Saved before the guide link could be worked out from the playlist link: fetch it now.
+      if (/^No guide link/.test(status.guideNote || '') && guideLink()) status.guideAt = 0;
     }
     for (const [name, fn] of Object.entries(handlers)) {
       ipcMain.handle(name, async (_e, arg) => {
@@ -356,7 +565,9 @@ else {
         catch (e) { return { ok: false, error: reason(e) }; }
       });
     }
+    startMeta();
     createWindow();
+    startUpdates();
     setTimeout(refreshGuideIfStale, 5000);
     setInterval(refreshGuideIfStale, GUIDE_CHECK_EVERY);
   });
