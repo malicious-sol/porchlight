@@ -1,0 +1,18 @@
+Porchlight - your own M3U player
+
+1. Unzip the whole folder somewhere you will keep it (for example Documents).
+2. Double-click Porchlight.exe.
+   The app is not code-signed, so Windows may say "Windows protected your PC".
+   Choose "More info", then "Run anyway".
+3. Paste your M3U link and press "Load my playlist".
+4. Add your guide (EPG) link in Settings if your provider gave you one.
+
+Tips
+- Double-click a live channel to watch. Esc goes back, F is full screen.
+- If something will not play, use "Open in VLC" (install VLC from videolan.org).
+
+Your data
+- The link and library are encrypted on this PC. This does not protect against
+  malware running under your own Windows account.
+- Favourites and watch history are stored unencrypted, without your login.
+- "Forget my login" in Settings removes all of it.

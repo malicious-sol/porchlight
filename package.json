@@ -3,5 +3,15 @@
   "productName": "Porchlight",
   "version": "1.0.2",
   "description": "Personal M3U player",
-  "main": "src/main.js"
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "package:win": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.6.1"
+  }
 }
