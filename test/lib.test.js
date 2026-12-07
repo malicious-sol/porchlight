@@ -1,0 +1,184 @@
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const zlib = require('node:zlib');
+const lib = require('../src/lib');
+
+// Every link here is made up. Never put a real playlist or guide link in a test.
+const playlist = (...lines) => ['#EXTM3U', ...lines].join('\n');
+const webStream = data => new Blob([data]).stream();
+
+describe('parseM3U', () => {
+  test('reads names, groups, logos and guide ids', () => {
+    const { entries } = lib.parseM3U(playlist(
+      '#EXTINF:-1 tvg-id="news.one" tvg-name="News, One" tvg-logo="https://img.example.invalid/n.png" group-title="News",News One HD',
+      'http://tv.example.invalid/live/u/p/1.ts',
+    ));
+    assert.deepEqual(entries, [{
+      kind: 'live', name: 'News One HD', url: 'http://tv.example.invalid/live/u/p/1.ts',
+      logo: 'https://img.example.invalid/n.png', group: 'News', tvgId: 'news.one',
+    }]);
+  });
+
+  test('picks up the guide link from the header, first one only', () => {
+    const r = lib.parseM3U('#EXTM3U x-tvg-url="http://epg.example.invalid/a.xml.gz, http://epg.example.invalid/b.xml"\n');
+    assert.equal(r.epg, 'http://epg.example.invalid/a.xml.gz');
+    assert.equal(lib.parseM3U('#EXTM3U url-tvg="http://epg.example.invalid/c.xml"').epg, 'http://epg.example.invalid/c.xml');
+  });
+
+  test('handles CRLF line endings, #EXTGRP and missing names', () => {
+    const { entries } = lib.parseM3U(['#EXTM3U', '#EXTINF:-1 tvg-name="Fallback",', '#EXTGRP:Sports', 'http://tv.example.invalid/9', ''].join('\r\n'));
+    assert.equal(entries[0].name, 'Fallback');
+    assert.equal(entries[0].group, 'Sports');
+  });
+
+  test('defaults the group to Other and drops logos that are not web links', () => {
+    const { entries } = lib.parseM3U(playlist('#EXTINF:-1 tvg-logo="file:///c/logo.png",Plain', 'http://tv.example.invalid/1'));
+    assert.equal(entries[0].group, 'Other');
+    assert.equal(entries[0].logo, '');
+  });
+
+  test('skips other directives between #EXTINF and the link', () => {
+    const { entries } = lib.parseM3U(playlist('#EXTINF:-1,With options', '#EXTVLCOPT:http-user-agent=Something', 'http://tv.example.invalid/2'));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].name, 'With options');
+  });
+
+  test('ignores links that are not http(s) and links with no #EXTINF', () => {
+    const { entries } = lib.parseM3U(playlist('#EXTINF:-1,Old', 'rtmp://tv.example.invalid/x', 'http://tv.example.invalid/orphan'));
+    assert.equal(entries.length, 0);
+  });
+
+  test('classifies live channels, movies and episodes', () => {
+    const { entries } = lib.parseM3U(playlist(
+      '#EXTINF:-1,Channel', 'http://tv.example.invalid/live/u/p/1.ts',
+      '#EXTINF:-1,Film', 'http://tv.example.invalid/movie/u/p/2.mp4',
+      '#EXTINF:-1,Film without folder', 'http://tv.example.invalid/x/3.mkv?token=1',
+      '#EXTINF:-1,Some Show S02E05 Title', 'http://tv.example.invalid/x/4',
+      '#EXTINF:-1,Odd Name', 'http://tv.example.invalid/series/u/p/5.mkv',
+    ));
+    assert.deepEqual(entries.map(e => e.kind), ['live', 'movie', 'movie', 'series', 'series']);
+    assert.deepEqual([entries[3].show, entries[3].season, entries[3].episode], ['Some Show', 2, 5]);
+    // A /series/ link without an episode code still becomes a one-episode show.
+    assert.deepEqual([entries[4].show, entries[4].season, entries[4].episode], ['Odd Name', 1, 0]);
+  });
+
+  test('a forced kind wins over the link and the name', () => {
+    const { entries } = lib.parseM3U(playlist('#EXTINF:-1,Show S01E01', 'http://tv.example.invalid/live/1.ts'), 'movie');
+    assert.equal(entries[0].kind, 'movie');
+  });
+});
+
+describe('parseEpisode', () => {
+  const cases = [
+    ['Breaking Point S01E02', { show: 'Breaking Point', season: 1, episode: 2 }],
+    ['Breaking Point - S1 E12 - Title', { show: 'Breaking Point', season: 1, episode: 12 }],
+    ['the.show.s03e104.720p', { show: 'the.show', season: 3, episode: 104 }],
+    ['The Office (US) 2x05', { show: 'The Office (US)', season: 2, episode: 5 }],
+    ['Show | S04E01', { show: 'Show', season: 4, episode: 1 }],
+  ];
+  for (const [name, want] of cases) test(name, () => assert.deepEqual(lib.parseEpisode(name), want));
+
+  test('leaves ordinary names alone', () => {
+    for (const name of ['Se7en', 'News 24', 'Channel 1920x1080', 'BBC One HD', 'Movies 4x3']) {
+      assert.equal(lib.parseEpisode(name), null, name);
+    }
+  });
+});
+
+describe('buildLibrary', () => {
+  const entry = (over = {}) => ({ kind: 'live', name: 'One', url: 'http://tv.example.invalid/1', logo: '', group: 'G', tvgId: '', ...over });
+
+  test('drops repeated links, keeping the first', () => {
+    const items = lib.buildLibrary([entry({ kind: 'movie' }), entry()]);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].kind, 'movie');
+  });
+
+  test('ids do not depend on the link, so favourites survive a password change', () => {
+    const a = lib.buildLibrary([entry({ url: 'http://tv.example.invalid/user/old/1' })]);
+    const b = lib.buildLibrary([entry({ url: 'http://tv.example.invalid/user/new/1' })]);
+    assert.equal(a[0].id, b[0].id);
+    assert.match(a[0].id, /^[0-9a-f]{16}$/);
+  });
+
+  test('same name in the same group still gets distinct ids', () => {
+    const items = lib.buildLibrary([entry(), entry({ url: 'http://tv.example.invalid/2' })]);
+    assert.notEqual(items[0].id, items[1].id);
+  });
+
+  test('episodes of one show share a show id however the name is written', () => {
+    const ep = (show, n) => entry({ kind: 'series', show, season: 1, episode: n, name: `${show} E${n}`, url: `http://tv.example.invalid/s/${show}/${n}` });
+    const items = lib.buildLibrary([ep('The Show', 1), ep('the show', 2), ep('The.Show', 3), ep('Other', 1)]);
+    assert.equal(new Set(items.slice(0, 3).map(i => i.showId)).size, 1);
+    assert.notEqual(items[3].showId, items[0].showId);
+  });
+});
+
+describe('apiListBase', () => {
+  test('recognises /api/list/USER/PASS links', () => {
+    const base = 'https://tv.example.invalid/api/list/user/pass';
+    for (const url of [base, base + '/', base + '/m3u8', base + '/m3u8/', base + '?output=ts']) {
+      assert.equal(lib.apiListBase(url), base, url);
+    }
+  });
+  test('returns null for other links', () => {
+    assert.equal(lib.apiListBase('http://tv.example.invalid/get.php?username=u&password=p&type=m3u_plus'), null);
+    assert.equal(lib.apiListBase('https://tv.example.invalid/api/list/user/pass/m3u8/movies'), null);
+  });
+});
+
+describe('xmlTime', () => {
+  test('applies the time zone offset', () => {
+    assert.equal(new Date(lib.xmlTime('20261207200000 +0100')).toISOString(), '2026-12-07T19:00:00.000Z');
+    assert.equal(new Date(lib.xmlTime('20261207200000 -0530')).toISOString(), '2026-12-08T01:30:00.000Z');
+  });
+  test('treats a missing offset as UTC and allows missing seconds', () => {
+    assert.equal(new Date(lib.xmlTime('202612072000')).toISOString(), '2026-12-07T20:00:00.000Z');
+  });
+  test('returns 0 for junk', () => assert.equal(lib.xmlTime('tomorrow'), 0));
+});
+
+describe('parseXmltv', () => {
+  const now = Date.UTC(2026, 11, 7, 19, 30);
+  const channels = [
+    { id: 'a', name: 'News One HD', tvgId: 'News.One' },
+    { id: 'b', name: 'Film Four', tvgId: '' },
+    { id: 'c', name: 'No Listings', tvgId: '' },
+  ];
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="news.one"><display-name>Something else</display-name></channel>
+  <channel id="f4"><display-name lang="en">Film  Four</display-name><display-name>F4</display-name></channel>
+  <programme start="20261207170000 +0000" stop="20261207180000 +0000" channel="news.one"><title>Long gone</title></programme>
+  <programme start="20261207190000 +0000" stop="20261207200000 +0000" channel="NEWS.ONE"><title>Now &amp; Then</title><desc>Tonight&#39;s news</desc></programme>
+  <programme start="20261207200000 +0000" stop="20261207210000 +0000" channel="f4"><title><![CDATA[Late <Film>]]></title></programme>
+  <programme start="20261207190000 +0000" stop="20261207200000 +0000" channel="f4"><title>Early</title></programme>
+  <programme start="20261210200000 +0000" stop="20261210210000 +0000" channel="f4"><title>Too far ahead</title></programme>
+  <programme start="20261207190000 +0000" stop="20261207200000 +0000" channel="unknown"><title>Not ours</title></programme>
+</tv>`;
+  const titles = guide => Object.fromEntries(Object.entries(guide).map(([id, list]) => [id, list.map(p => p.title)]));
+  const want = { a: ['Now & Then'], b: ['Early', 'Late <Film>'] };
+
+  test('matches by guide id or display name and keeps the next 36 hours, sorted', async () => {
+    const guide = await lib.parseXmltv(webStream(xml), channels, now);
+    assert.deepEqual(titles(guide), want);
+    assert.equal(guide.a[0].desc, "Tonight's news");
+    assert.equal(guide.a[0].start, Date.UTC(2026, 11, 7, 19));
+  });
+
+  test('reads gzipped guides', async () => {
+    assert.deepEqual(titles(await lib.parseXmltv(webStream(zlib.gzipSync(xml)), channels, now)), want);
+  });
+
+  test('copes with tags split across network chunks', async () => {
+    const bytes = Buffer.from(xml);
+    const stream = new ReadableStream({
+      start(c) { for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.subarray(i, i + 7)); c.close(); },
+    });
+    assert.deepEqual(titles(await lib.parseXmltv(stream, channels, now)), want);
+  });
+
+  test('an empty body gives an empty guide', async () => {
+    assert.deepEqual(await lib.parseXmltv(webStream(''), channels, now), {});
+  });
+});
