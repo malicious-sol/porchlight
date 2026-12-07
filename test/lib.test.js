@@ -182,3 +182,61 @@ describe('parseXmltv', () => {
     assert.deepEqual(await lib.parseXmltv(webStream(''), channels, now), {});
   });
 });
+
+describe('yearOf', () => {
+  test('takes the last year in the name', () => {
+    assert.equal(lib.yearOf('Blade Runner 2049 (2017)'), 2017);
+    assert.equal(lib.yearOf('2001: A Space Odyssey (1968)'), 1968);
+    assert.equal(lib.yearOf('Movies 2025'), 2025);
+  });
+  test('returns 0 when there is no year', () => {
+    assert.equal(lib.yearOf('Action'), 0);
+    assert.equal(lib.yearOf('Room 237x'), 0);
+  });
+  test('ignores numbers too far in the future to be a year', () => {
+    assert.equal(lib.yearOf('Blade Runner 2049'), 0);
+    assert.equal(lib.yearOf('Movies 2099'), 0);
+  });
+});
+
+describe('sortTitles', () => {
+  const list = ['The Zebra (2020)', 'apple (1999)', 'Éclair (2024)', 'A Bridge (2024)', '"Quoted" (2010)', 'Movie 10', 'Movie 9', 'No year']
+    .map(name => ({ name }));
+  const names = l => l.map(i => i.name);
+
+  test('A to Z ignores case, accents, leading articles and punctuation, and counts numbers', () => {
+    assert.deepEqual(names(lib.sortTitles(list, 'az')),
+      ['apple (1999)', 'A Bridge (2024)', 'Éclair (2024)', 'Movie 9', 'Movie 10', 'No year', '"Quoted" (2010)', 'The Zebra (2020)']);
+  });
+  test('newest first keeps the provider order within a year and puts undated titles last', () => {
+    assert.deepEqual(names(lib.sortTitles(list, 'year')),
+      ['Éclair (2024)', 'A Bridge (2024)', 'The Zebra (2020)', '"Quoted" (2010)', 'apple (1999)', 'Movie 10', 'Movie 9', 'No year']);
+  });
+  test('recently added keeps the provider order', () => {
+    assert.equal(lib.sortTitles(list, 'added'), list);
+  });
+  test('newest first can take the year from elsewhere, such as the category', () => {
+    const films = [{ name: 'Old', group: 'Movies 1990' }, { name: 'New', group: 'Movies 2025' }, { name: 'Mid (2005)', group: 'Movies 2025' }];
+    const year = i => lib.yearOf(i.name) || lib.yearOf(i.group);
+    assert.deepEqual(names(lib.sortTitles(films, 'year', year)), ['New', 'Mid (2005)', 'Old']);
+  });
+});
+
+describe('sortGroups', () => {
+  test('named categories A to Z, then years newest first, then Other', () => {
+    const groups = ['Movies 2025', 'Other', 'Movies 1978', 'Comedy', 'Movies 2026', 'action', 'Movies 2021'].map(name => ({ name, count: 1 }));
+    assert.deepEqual(lib.sortGroups(groups).map(g => g.name),
+      ['action', 'Comedy', 'Movies 2026', 'Movies 2025', 'Movies 2021', 'Movies 1978', 'Other']);
+  });
+});
+
+describe('apiGuideUrl', () => {
+  test('points /api/list/USER/PASS links at their 48-hour guide', () => {
+    for (const url of ['https://tv.example.invalid/api/list/user/pass', 'https://tv.example.invalid/api/list/user/pass/m3u8']) {
+      assert.equal(lib.apiGuideUrl(url), 'https://tv.example.invalid/api/epg/user/pass/lite.xml.gz');
+    }
+  });
+  test('gives nothing for other links', () => {
+    assert.equal(lib.apiGuideUrl('http://tv.example.invalid/get.php?username=u&password=p'), '');
+  });
+});

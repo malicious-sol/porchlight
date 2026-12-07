@@ -165,4 +165,42 @@ function apiListBase(url) {
   return m ? m[1] : null;
 }
 
-module.exports = { parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm };
+// The last plausible year in a name: "Blade Runner 2049" has none.
+function yearOf(name) {
+  const latest = new Date().getFullYear() + 1;
+  const years = (String(name || '').match(/\b(19\d\d|20\d\d)\b/g) || []).map(Number).filter(y => y <= latest);
+  return years.length ? years[years.length - 1] : 0;
+}
+
+const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+// Sort key for A to Z: ignores a leading "The", "A" or "An" and leading punctuation.
+const titleKey = name => String(name || '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/^(the|a|an)\s+/i, '');
+
+// Sorts movies or shows. 'added' keeps the provider's order, which is usually newest additions first.
+function sortTitles(list, sort, year = i => yearOf(i.name)) {
+  if (sort === 'az') {
+    const keyed = list.map(i => [titleKey(i.name), i]);
+    keyed.sort((a, b) => collator.compare(a[0], b[0]));
+    return keyed.map(k => k[1]);
+  }
+  if (sort === 'year') {
+    const keyed = list.map((i, n) => [year(i) || 0, n, i]);
+    keyed.sort((a, b) => (b[0] - a[0]) || (a[1] - b[1]));
+    return keyed.map(k => k[2]);
+  }
+  return list;
+}
+
+// Categories for movies and shows: named ones A to Z, then year ones newest first, then "Other".
+function sortGroups(groups) {
+  const rank = g => g.name === 'Other' ? 2 : yearOf(g.name) ? 1 : 0;
+  return [...groups].sort((a, b) => (rank(a) - rank(b)) || (yearOf(b.name) - yearOf(a.name)) || collator.compare(a.name, b.name));
+}
+
+// The same providers publish a 48-hour guide beside the lists; their playlists do not name it.
+function apiGuideUrl(url) {
+  const base = apiListBase(url);
+  return base ? base.replace(/\/api\/list\//i, '/api/epg/') + '/lite.xml.gz' : '';
+}
+
+module.exports = { apiGuideUrl, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };

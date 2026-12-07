@@ -22,11 +22,27 @@ function toast(message) {
 }
 window.addEventListener('unhandledrejection', e => toast(e.reason.message || String(e.reason)));
 
+const picture = (src, extra = {}) => el('img', { src, loading: 'lazy', alt: '', onerror: e => e.target.remove(), ...extra });
+
 function art(item, className) {
   const initials = item.name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
-  const box = el('div', { className }, el('span', { className: 'initials' }, initials));
-  if (item.logo) box.append(el('img', { src: item.logo, loading: 'lazy', alt: '', onerror: e => e.target.remove() }));
+  const box = el('div', { className, 'data-id': item.id }, el('span', { className: 'initials' }, initials));
+  if (item.logo) box.append(picture(item.logo));
   return box;
+}
+
+// Posters found on TMDB in the background fill in cards that are already on screen.
+api.onPosters(posters => {
+  for (const [id, url] of Object.entries(posters)) {
+    for (const box of document.querySelectorAll(`.poster[data-id="${CSS.escape(id)}"]`)) {
+      if (!box.querySelector('img')) box.append(picture(url));
+    }
+  }
+});
+// Asks for the titles on screen to be looked up first.
+function wantDetails(list) {
+  const ids = list.filter(i => i && !i.logo && i.kind !== 'live').map(i => i.id);
+  if (ids.length) api.want(ids);
 }
 
 function star(item) {
@@ -42,26 +58,34 @@ function star(item) {
 const bar = fraction => el('progress', { max: 1, value: fraction });
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const episodeCode = i => `S${i.season} E${i.episode}`;
+// The year is shown on its own, so "Starfall (2026)" reads "Starfall".
+const cleanName = name => name.replace(/\s*\((19|20)\d\d\)\s*$/, '') || name;
+
+function open(item) {
+  if (item.kind === 'show') return showPage(item.id);
+  if (item.kind === 'movie') return detailsPage(item.id);
+  return play(item.id);
+}
 
 function card(item, { onRemove } = {}) {
   const poster = art(item, 'poster');
   if (item.progress) poster.append(el('div', { className: 'meter' }, bar(item.progress)));
-  const title = item.kind === 'series' ? item.show : item.name;
-  const sub = item.kind === 'series' ? episodeCode(item) : item.kind === 'show' ? `${item.count} episode${item.count === 1 ? '' : 's'}` : item.kind === 'live' ? 'Live' : '';
+  const title = item.kind === 'series' ? item.show : cleanName(item.name);
+  const sub = item.kind === 'series' ? episodeCode(item) : item.kind === 'show' ? `${item.count} episode${item.count === 1 ? '' : 's'}` : item.kind === 'live' ? 'Live' : item.year || '';
   return el('div', { className: 'card' },
-    el('button', { className: 'open', title: item.name, onclick: () => item.kind === 'show' ? showPage(item.id) : play(item.id) },
+    el('button', { className: 'open', title: item.name, onclick: () => open(item) },
       poster, el('div', { className: 'title' }, title), el('div', { className: 'sub' }, sub)),
     star(item),
     onRemove && el('button', { className: 'remove', title: 'Remove from continue watching', onclick: onRemove }, '✕'));
 }
 
 let page = 'home';
-let openShow = null;
 let current = () => {};
+let detail = null;             // { back: what was on screen before } while a show or movie page is open
 
 async function go(name) {
   page = name;
-  openShow = null;
+  detail = null;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.page === name));
   const summary = await api.summary();
   if (!summary.configured && name !== 'settings') return go('settings');
@@ -73,24 +97,70 @@ function screen(...nodes) {
   main.replaceChildren(...nodes);
 }
 
+// Opening a movie or show keeps the list behind it, so Back returns to the same place.
+function openDetail(render) {
+  if (!detail) {
+    const scrolled = [...main.querySelectorAll('*')].filter(n => n.scrollTop || n.scrollLeft).map(n => [n, n.scrollTop, n.scrollLeft]);
+    detail = { back: { nodes: [...main.childNodes], scrolled, current } };
+  }
+  current = render;
+}
+function closeDetail() {
+  if (!detail) return go(page);
+  const { nodes, scrolled, current: before } = detail.back;
+  detail = null;
+  current = before;
+  screen(...nodes);
+  for (const [n, top, left] of scrolled) { n.scrollTop = top; n.scrollLeft = left; }
+}
+
+function facts(d) {
+  return [d.year, d.genres && d.genres.join(' / '), d.rating ? `★ ${d.rating}` : null,
+    d.kind === 'show' ? `${d.count} episode${d.count === 1 ? '' : 's'}` : null].filter(Boolean).join('  ·  ');
+}
+
+// The big picture with title, facts and plot used by Home, movie and show pages.
+function hero(d, actions, { poster = false } = {}) {
+  return el('div', { className: 'hero' + (d.backdrop ? '' : ' plain') },
+    d.backdrop ? picture(d.backdrop, { className: 'backdrop', loading: 'eager' }) : null,
+    poster && d.poster ? el('div', { className: 'heroPoster' }, picture(d.poster, { loading: 'eager' })) : null,
+    el('div', { className: 'heroText' },
+      el('h1', {}, cleanName(d.name)),
+      el('div', { className: 'facts' }, facts(d)),
+      d.overview ? el('p', { className: 'overview' }, d.overview) : null,
+      el('div', { className: 'actions' }, actions)));
+}
+
+// A titled row that scrolls sideways. Continue watching cards can be removed.
+const strip = (title, list, { remove } = {}) => list.length
+  ? el('section', { className: 'row' }, el('h2', {}, title), el('div', { className: 'strip' },
+      list.map(i => card(i, remove ? { onRemove: async e => { e.stopPropagation(); await api.dismiss(i.id); homePage(); } } : {}))))
+  : null;
+
 async function homePage() {
-  const { continueWatching, favourites } = await api.home();
-  const body = el('div', { className: 'page' }, el('h1', {}, 'Home'));
-  body.append(el('h2', {}, 'Continue watching'));
-  body.append(continueWatching.length
-    ? el('div', { className: 'grid' }, continueWatching.map(i => card(i, { onRemove: async () => { await api.dismiss(i.id); homePage(); } })))
-    : el('p', { className: 'dim' }, 'Movies and episodes you start will show up here.'));
-  body.append(el('h2', {}, 'Favourites'));
-  body.append(favourites.length
-    ? el('div', { className: 'grid' }, favourites.map(i => card(i)))
-    : el('p', { className: 'dim' }, 'Press ☆ on any channel, movie or show to pin it here.'));
+  const h = await api.home();
+  const rows = [
+    strip('Continue watching', h.continueWatching, { remove: true }),
+    strip('Favourites', h.favourites),
+    strip('Trending movies', h.trendingMovies),
+    strip('Trending shows', h.trendingShows),
+    strip('Newest movies', h.newestMovies),
+    strip('Newest shows', h.newestShows),
+  ];
+  const top = h.hero ? hero(h.hero, [
+    el('button', { className: 'primary', onclick: () => open(h.hero) }, h.hero.kind === 'show' ? 'Open show' : 'Play'),
+    h.hero.kind === 'movie' ? el('button', { onclick: () => detailsPage(h.hero.id) }, 'Details') : null,
+  ]) : null;
+  const body = el('div', { className: 'page home' }, top || el('h1', {}, 'Home'), rows);
+  if (!rows.some(Boolean)) body.append(el('p', { className: 'dim' }, 'Movies and episodes you start, and anything you mark with ☆, will show up here.'));
   screen(el('div', { className: 'scroll' }, body));
+  wantDetails(Object.values(h).filter(Array.isArray).flat());
 }
 
 // Category column plus a lazily loaded list, shared by Live TV, Movies and Shows.
 async function browser(kind, title, container, makeNode) {
-  const groups = await api.groups(kind);
-  const state = { group: '', query: '', favourites: false, offset: 0, total: 0, loading: false, run: 0 };
+  const [groups, prefs, genres] = await Promise.all([api.groups(kind), api.prefs(), api.genres(kind)]);
+  const state = { group: '', genre: '', query: '', favourites: false, sort: prefs[`sort.${kind}`] || 'added', offset: 0, total: 0, loading: false, run: 0 };
   const groupColumn = el('div', { className: 'groups' });
   const count = el('span', { className: 'dim' });
 
@@ -99,7 +169,7 @@ async function browser(kind, title, container, makeNode) {
     if (state.loading) return;
     state.loading = true;
     const run = state.run;
-    const r = await api.list({ kind, group: state.group, query: state.query, favourites: state.favourites, offset: state.offset });
+    const r = await api.list({ kind, group: state.group, genre: state.genre, query: state.query, favourites: state.favourites, sort: state.sort, offset: state.offset });
     if (run !== state.run) return;
     state.total = r.total;
     state.offset += r.items.length;
@@ -107,6 +177,7 @@ async function browser(kind, title, container, makeNode) {
     container.append(...r.items.map(makeNode));
     if (!r.total) container.append(el('p', { className: 'dim' }, 'Nothing here yet.'));
     state.loading = false;
+    wantDetails(r.items);
   }
   container.addEventListener('scroll', () => {
     if (state.offset < state.total && container.scrollTop + container.clientHeight > container.scrollHeight - 600) load(false);
@@ -130,8 +201,19 @@ async function browser(kind, title, container, makeNode) {
     clearTimeout(timer);
     timer = setTimeout(() => { state.query = e.target.value; load(true); }, 250);
   } });
+  const menus = [];
+  if (kind !== 'live') {
+    if (genres.length) {
+      menus.push(el('select', { title: 'Genre', onchange: e => { state.genre = e.target.value; load(true); } },
+        el('option', { value: '' }, 'All genres'), genres.map(g => el('option', { value: String(g.id) }, `${g.name} (${g.count.toLocaleString()})`))));
+    }
+    const sort = el('select', { title: 'Sort', onchange: e => { state.sort = e.target.value; api.setPref({ key: `sort.${kind}`, value: state.sort }); load(true); } },
+      el('option', { value: 'added' }, 'Recently added'), el('option', { value: 'year' }, 'Newest first'), el('option', { value: 'az' }, 'A to Z'));
+    sort.value = state.sort;
+    menus.push(sort);
+  }
   await load(true);
-  return { header: el('div', { className: 'bar' }, el('h1', {}, title), count, search), groupColumn };
+  return { header: el('div', { className: 'bar' }, el('h1', {}, title), count, menus, search), groupColumn };
 }
 
 async function gridPage(kind, title) {
@@ -145,9 +227,9 @@ async function livePage() {
   const channels = el('div', { className: 'channels' });
   const guide = el('div', { className: 'guide' }, el('p', { className: 'dim' }, 'Choose a channel to see what is on. Double-click to watch.'));
 
-  async function select(item, row) {
+  async function select(item, tile) {
     selectedChannel = item.id;
-    channels.querySelectorAll('.channel').forEach(r => r.classList.toggle('on', r === row));
+    channels.querySelectorAll('.channel').forEach(r => r.classList.toggle('on', r === tile));
     const listings = await api.guide(item.id);
     if (selectedChannel !== item.id) return;
     guide.replaceChildren(
@@ -158,35 +240,55 @@ async function livePage() {
         : [el('p', { className: 'dim' }, 'No listings for this channel.')]));
   }
 
-  const row = item => {
-    const info = el('div', { className: 'info' }, el('div', {}, item.name));
-    if (item.now) info.append(el('div', { className: 'dim' }, item.now.title), bar((Date.now() - item.now.start) / (item.now.stop - item.now.start)));
+  const tile = item => {
+    const info = el('div', { className: 'info' }, el('div', { className: 'name' }, item.name));
+    if (item.now) {
+      info.append(el('div', { className: 'now' }, item.now.title),
+        el('div', { className: 'when' }, `${clock(item.now.start)} – ${clock(item.now.stop)}`),
+        bar((Date.now() - item.now.start) / (item.now.stop - item.now.start)));
+    } else info.append(el('div', { className: 'now dim' }, 'No info'));
     const node = el('div', { className: 'channel', tabIndex: 0,
       onclick: () => select(item, node), ondblclick: () => play(item.id),
       onkeydown: e => { if (e.key === 'Enter') { if (selectedChannel === item.id) play(item.id); else select(item, node); } } },
       art(item, 'logo'), info, star(item));
     return node;
   };
-  const { header, groupColumn } = await browser('live', 'Live TV', channels, row);
+  const { header, groupColumn } = await browser('live', 'Live TV', channels, tile);
   screen(header, el('div', { className: 'live' }, groupColumn, channels, guide));
+}
+
+async function detailsPage(id) {
+  const d = await api.details(id);
+  if (!d) return toast('That movie is no longer in your playlist.');
+  openDetail(() => detailsPage(id));
+  const fav = el('button', { onclick: async () => { d.fav = await api.favourite(d.id); fav.textContent = d.fav ? '★ In favourites' : '☆ Add to favourites'; } },
+    d.fav ? '★ In favourites' : '☆ Add to favourites');
+  screen(el('div', { className: 'scroll' }, el('div', { className: 'page detail' },
+    el('button', { className: 'back', onclick: closeDetail }, '← Back'),
+    hero(d, [el('button', { className: 'primary', onclick: () => play(d.id) }, d.progress ? 'Resume' : 'Play'), fav], { poster: true }),
+    d.progress ? el('div', { className: 'resume' }, bar(d.progress)) : null)));
+  if (!d.backdrop) wantDetails([d]);
 }
 
 async function showPage(id, season) {
   const show = await api.show(id);
   if (!show) return;
-  openShow = { id, season };
-  current = () => showPage(openShow.id, openShow.season);
+  openDetail(() => showPage(id, season));
   const seasons = [...new Set(show.episodes.map(e => e.season))];
   const started = [...show.episodes].reverse().find(e => e.progress);
   const active = seasons.includes(season) ? season : started ? started.season : seasons[0];
-  openShow.season = active;
-  screen(el('div', { className: 'scroll' }, el('div', { className: 'page' },
-    el('button', { onclick: () => go(page) }, '← Back'),
-    el('h2', {}, show.name),
+  current = () => showPage(id, active);
+  const fav = el('button', { onclick: async () => { show.fav = await api.favourite(show.id); fav.textContent = show.fav ? '★ In favourites' : '☆ Add to favourites'; } },
+    show.fav ? '★ In favourites' : '☆ Add to favourites');
+  const next = started || show.episodes[0];
+  screen(el('div', { className: 'scroll' }, el('div', { className: 'page detail' },
+    el('button', { className: 'back', onclick: closeDetail }, '← Back'),
+    hero(show, [next ? el('button', { className: 'primary', onclick: () => play(next.id) }, started ? `Resume ${episodeCode(next)}` : 'Play') : null, fav], { poster: true }),
     el('div', { className: 'tabs' }, seasons.map(s => el('button', { className: s === active ? 'on' : '', onclick: () => showPage(id, s) }, `Season ${s}`))),
     show.episodes.filter(e => e.season === active).map(e => el('button', { className: 'episode', onclick: () => play(e.id) },
       el('b', {}, e.episode ? `E${e.episode}` : '▶'), el('span', {}, e.name),
       e.progress ? el('div', { className: 'meter' }, bar(e.progress)) : null)))));
+  if (!show.backdrop) wantDetails([show]);
 }
 
 let lastSearch = '';
@@ -203,12 +305,20 @@ async function searchPage() {
     const blocks = kinds.flatMap(([, label], n) => found[n].total
       ? [el('h2', {}, `${label} (${found[n].total})`), el('div', { className: 'grid' }, found[n].items.map(i => card(i)))] : []);
     results.replaceChildren(...(blocks.length ? blocks : [el('p', { className: 'dim' }, 'No matches.')]));
+    wantDetails(found.flatMap(f => f.items));
   }
   const input = el('input', { type: 'search', placeholder: 'Search channels, movies and shows', value: lastSearch,
     oninput: e => { clearTimeout(timer); timer = setTimeout(() => search(e.target.value), 250); } });
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page' }, el('h1', {}, 'Search'), input, results)));
   input.focus();
   await search(lastSearch);
+}
+
+function tmdbLine(t) {
+  if (!t.hasKey) return 'No key yet. Posters, genres and plots need a free TMDB key.';
+  if (t.state === 'bad-key') return 'TMDB stopped accepting the key. Paste it again, or make a new one.';
+  const found = `Details found for ${t.found.movie.toLocaleString()} of ${t.total.movie.toLocaleString()} movies and ${t.found.show.toLocaleString()} of ${t.total.show.toLocaleString()} shows.`;
+  return t.pending ? `${found} Looking up ${t.pending.toLocaleString()} more…` : found;
 }
 
 async function settingsPage() {
@@ -246,15 +356,38 @@ async function settingsPage() {
     });
   } },
     field('M3U link', url, summary.canRemember ? 'Stored encrypted on this PC, and only used to reach your provider.' : 'This PC cannot encrypt it, so it will not be saved.'),
-    field('Guide (EPG) link', epg),
+    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically.'),
     field('Extra playlists', extra),
     field('User agent', agent),
     el('div', { className: 'actions' }, buttons));
+
+  // TMDB: posters, genres, plots and trending.
+  const tmdbStatus = el('p', { className: 'dim' }, tmdbLine(s.tmdb));
+  const key = el('input', { type: 'password', placeholder: s.tmdb.hasKey ? 'Saved. Paste a new key to replace it.' : 'Paste your TMDB API key or read access token' });
+  const keyButton = el('button', { type: 'submit' }, 'Save key');
+  const tmdbForm = el('form', { className: 'form', onsubmit: async e => {
+    e.preventDefault();
+    keyButton.disabled = true;
+    tmdbStatus.textContent = 'Checking the key…';
+    try { tmdbStatus.textContent = tmdbLine(await api.setTmdbKey(key.value)); key.value = ''; key.placeholder = 'Saved. Paste a new key to replace it.'; }
+    catch (err) { tmdbStatus.textContent = err.message; }
+    finally { keyButton.disabled = false; }
+  } },
+    field('TMDB key', key),
+    el('div', { className: 'actions' }, keyButton,
+      el('button', { type: 'button', onclick: () => api.openLink('tmdb-api') }, 'Get a free key')));
+  const tick = setInterval(async () => {
+    if (!tmdbStatus.isConnected) return clearInterval(tick);
+    const t = (await api.settings()).tmdb;
+    if (t.hasKey) tmdbStatus.textContent = tmdbLine(t);
+  }, 3000);
 
   const c = summary.counts;
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page' },
     el('h1', {}, s.hasUrl ? 'Settings' : 'Welcome to Porchlight'),
     form, status,
+    s.hasUrl ? el('div', {}, el('h2', {}, 'Posters and details'), tmdbForm, tmdbStatus,
+      el('p', { className: 'small dim' }, 'This product uses the TMDB API but is not endorsed or certified by TMDB.')) : null,
     summary.loadedAt ? el('div', {},
       el('h2', {}, 'Library'),
       el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
@@ -417,7 +550,7 @@ async function closePlayer() {
   $('#player').hidden = true;
   if (document.fullscreenElement) await document.exitFullscreen();
   await api.fullscreen(false);
-  if (page === 'home' || openShow) await current();
+  if (page === 'home' || detail) await current();
 }
 
 // Many accounts allow one stream at a time, so close ours before VLC connects.
