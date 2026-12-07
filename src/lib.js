@@ -1,0 +1,168 @@
+// Pure parsing helpers: M3U playlists, series detection and XMLTV guides.
+const crypto = require('crypto');
+const zlib = require('zlib');
+const { Readable } = require('stream');
+
+const hash = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
+const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+function parseEpisode(name) {
+  const m = name.match(/^(.*?)[\s._-]*(?<![a-z0-9])S(\d{1,2})[\s._-]*E(\d{1,4})\b(.*)$/i)
+    || name.match(/^(.*?)[\s._-]+(\d{1,2})x(\d{2,3})\b(.*)$/i);
+  if (!m) return null;
+  return { show: m[1].replace(/[\s._:|-]+$/, '').trim(), season: +m[2], episode: +m[3] };
+}
+
+function classify(name, url, forced) {
+  if (forced) return forced;
+  const path = url.split('?')[0].toLowerCase();
+  if (path.includes('/series/')) return 'series';
+  if (path.includes('/movie/') || path.includes('/movies/')) return 'movie';
+  if (parseEpisode(name)) return 'series';
+  if (/\.(mp4|mkv|avi|m4v|mov)$/.test(path)) return 'movie';
+  return 'live';
+}
+
+function parseM3U(text, forced) {
+  const entries = [];
+  let epg = '', info = null, extGroup = '';
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTM3U')) {
+      const m = line.match(/(?:x-tvg-url|url-tvg)="([^"]*)"/i);
+      if (m) epg = m[1].split(',')[0].trim();
+    } else if (line.startsWith('#EXTINF')) {
+      const attrs = {};
+      const rest = line.replace(/([\w-]+)="([^"]*)"/g, (_, k, v) => { attrs[k.toLowerCase()] = v; return ''; });
+      const comma = rest.indexOf(',');
+      info = { attrs, name: (comma >= 0 ? rest.slice(comma + 1) : '').trim() || attrs['tvg-name'] || 'Untitled' };
+    } else if (line.startsWith('#EXTGRP:')) {
+      extGroup = line.slice(8).trim();
+    } else if (!line.startsWith('#')) {
+      if (info && /^https?:\/\//i.test(line)) {
+        const { name, attrs } = info;
+        const kind = classify(name, line, forced);
+        const e = {
+          kind, name, url: line,
+          logo: /^https?:\/\//i.test(attrs['tvg-logo'] || '') ? attrs['tvg-logo'] : '',
+          group: attrs['group-title'] || extGroup || 'Other',
+          tvgId: attrs['tvg-id'] || '',
+        };
+        if (kind === 'series') {
+          const ep = parseEpisode(name);
+          e.show = (ep && ep.show) || name;
+          e.season = ep ? ep.season : 1;
+          e.episode = ep ? ep.episode : 0;
+        }
+        entries.push(e);
+      }
+      info = null; extGroup = '';
+    }
+  }
+  return { entries, epg };
+}
+
+// Stable ids that do not depend on the URL, so favourites survive a password change.
+function buildLibrary(entries) {
+  const seenUrl = new Set(), seenId = new Map(), items = [];
+  for (const e of entries) {
+    if (seenUrl.has(e.url)) continue;
+    seenUrl.add(e.url);
+    const key = e.kind === 'series' ? `series|${norm(e.show)}|${e.season}|${e.episode}|${e.name}` : `${e.kind}|${e.name}|${e.group}`;
+    const n = seenId.get(key) || 0;
+    seenId.set(key, n + 1);
+    const item = { ...e, id: hash(n ? `${key}|${n}` : key) };
+    if (item.kind === 'series') item.showId = hash('show|' + (item.show.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || item.show));
+    items.push(item);
+  }
+  return items;
+}
+
+const decodeXml = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  .replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|apos);/gi, (all, c) => {
+    if (c[0] === '#') {
+      const n = c[1] === 'x' || c[1] === 'X' ? parseInt(c.slice(2), 16) : parseInt(c.slice(1), 10);
+      return n <= 0x10ffff ? String.fromCodePoint(n) : all;
+    }
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[c.toLowerCase()];
+  }).trim();
+
+function xmlTime(s) {
+  const m = String(s).match(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-]\d{4})?/);
+  if (!m) return 0;
+  let t = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+  if (m[7]) t -= (m[7][0] === '-' ? -1 : 1) * (+m[7].slice(1, 3) * 60 + +m[7].slice(3)) * 60000;
+  return t;
+}
+
+// Streams an XMLTV (optionally gzipped) body and keeps only the next 36 hours for known channels.
+async function parseXmltv(webStream, channels, now = Date.now()) {
+  const byTvg = new Map(), byName = new Map();
+  for (const c of channels) {
+    if (c.tvgId) { const k = c.tvgId.toLowerCase(); byTvg.set(k, [...(byTvg.get(k) || []), c.id]); }
+    const n = norm(c.name);
+    byName.set(n, [...(byName.get(n) || []), c.id]);
+  }
+  const targets = new Map();
+  for (const [k, ids] of byTvg) targets.set(k, new Set(ids));
+  const guide = {};
+
+  let source = Readable.fromWeb(webStream);
+  const iterator = source[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  if (first.done) return guide;
+  async function* all() {
+    yield first.value;
+    for (let r = await iterator.next(); !r.done; r = await iterator.next()) yield r.value;
+  }
+  let stream = Readable.from(all());
+  if (first.value[0] === 0x1f && first.value[1] === 0x8b) {
+    const gz = zlib.createGunzip();
+    stream.on('error', e => gz.destroy(e));
+    stream = stream.pipe(gz);
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  const block = /<(channel|programme)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
+  let buf = '';
+  for await (const chunk of stream) {
+    buf += decoder.decode(chunk, { stream: true });
+    let last = 0, m;
+    block.lastIndex = 0;
+    while ((m = block.exec(buf))) {
+      last = block.lastIndex;
+      const [, tag, attrText, body = ''] = m;
+      const attr = k => { const a = attrText.match(new RegExp(`\\b${k}=(?:"([^"]*)"|'([^']*)')`)); return a ? decodeXml(a[1] ?? a[2]) : ''; };
+      if (tag === 'channel') {
+        const id = attr('id').toLowerCase();
+        for (const d of body.matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/g)) {
+          for (const item of byName.get(norm(decodeXml(d[1]))) || []) {
+            if (!targets.has(id)) targets.set(id, new Set());
+            targets.get(id).add(item);
+          }
+        }
+      } else {
+        const ids = targets.get(attr('channel').toLowerCase());
+        if (!ids) continue;
+        const start = xmlTime(attr('start')), stop = xmlTime(attr('stop'));
+        if (!start || stop < now - 3600000 || start > now + 36 * 3600000) continue;
+        const text = t => { const x = body.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`)); return x ? decodeXml(x[1]) : ''; };
+        const programme = { start, stop, title: text('title') || 'Untitled', desc: text('desc').slice(0, 400) };
+        for (const id of ids) (guide[id] ||= []).push(programme);
+      }
+    }
+    buf = buf.slice(last);
+    if (buf.length > 5e6) buf = buf.slice(-1e6);
+  }
+  for (const list of Object.values(guide)) list.sort((a, b) => a.start - b.start);
+  return guide;
+}
+
+// Links shaped like https://host/api/list/USER/PASS publish movies and shows as separate playlists.
+function apiListBase(url) {
+  const m = url.match(/^(https?:\/\/[^/]+\/api\/list\/[^/?#]+\/[^/?#]+)(?:\/m3u8)?\/?(?:\?.*)?$/i);
+  return m ? m[1] : null;
+}
+
+module.exports = { parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm };

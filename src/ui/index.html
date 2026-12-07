@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: http: https:; media-src blob: http: https:; connect-src http: https:; worker-src blob:">
+<title>Porchlight</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav id="nav">
+  <div class="brand"><span class="lamp"></span>Porchlight</div>
+  <button data-page="home">Home</button>
+  <button data-page="live">Live TV</button>
+  <button data-page="movie">Movies</button>
+  <button data-page="show">Shows</button>
+  <button data-page="search">Search</button>
+  <button data-page="settings" class="bottom">Settings</button>
+</nav>
+<main id="main"></main>
+<div id="player" hidden>
+  <header>
+    <button id="back">&larr; Back</button>
+    <div id="playing"></div>
+    <button id="next" hidden>Next episode</button>
+    <button id="vlc">Open in VLC</button>
+    <button id="full">Full screen</button>
+  </header>
+  <video id="video" controls autoplay></video>
+  <div id="playerNote" hidden></div>
+</div>
+<div id="toast" hidden></div>
+<script src="vendor/hls.min.js"></script>
+<script src="vendor/mpegts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
