@@ -115,6 +115,21 @@ describe('MetaStore', () => {
     assert.equal(store.pending(), 0);
   });
 
+  test('titles on screen are looked up before titles already waiting', async () => {
+    const tmdb = fakeTmdb();
+    const store = new MetaStore(tmp(), tmdb.fetchJson);
+    const backlog = Array.from({ length: 40 }, (_, n) => ['movie', `Filler ${n} (2001)`]);
+    store.want([...backlog, ['tv', 'Big Show']]);         // no key yet, so nothing starts
+    store.want([['tv', 'Big Show'], ['movie', 'Fast Film (2026)']], true);
+    store.setKey('k');
+    await settled(store);
+    const searches = tmdb.calls.filter(u => u.includes('/search/')).map(u => new URL(u).searchParams.get('query'));
+    assert.deepEqual(searches.slice(0, 2), ['Big Show', 'Fast Film']);
+    assert.equal(searches.filter(q => q === 'Big Show').length, 1, 'looked up once');
+    assert.equal(new Set(searches).size, 42, 'every title was looked up');
+    assert.equal(store.pending(), 0);
+  });
+
   test('clear forgets everything', async () => {
     const file = tmp(), tmdb = fakeTmdb();
     const store = new MetaStore(file, tmdb.fetchJson);

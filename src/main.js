@@ -77,16 +77,25 @@ function metaName(i) {
   const year = i.kind === 'movie' && !/\((19|20)\d\d\)/.test(i.name) && lib.yearOf(i.group);
   return year ? `${i.name} (${year})` : i.name;
 }
-const yearFor = i => lib.yearOf(i.name) || lib.yearOf(i.group) || (metaFor(i) || {}).y || 0;
+// Movies filed under "Movies 2024" take that year; a show's category year is more likely when it
+// was added, so TMDB's first-air year comes first for shows.
+const yearFor = i => lib.yearOf(i.name) || (i.kind === 'show'
+  ? (metaFor(i) || {}).y || lib.yearOf(i.group)
+  : lib.yearOf(i.group) || (metaFor(i) || {}).y) || 0;
 const metaFor = i => meta && i && i.kind !== 'live' ? meta.get(metaKind(i), metaName(i)) : null;
 
-// Queues every movie and show that has no details yet, newest additions first.
+// Queues every movie and show that has no details yet: newest movies first, taking turns with
+// shows so both pages fill in together. Titles on screen jump ahead (see want).
 function lookUpAll() {
   if (!meta || !config || !config.tmdbKey) return;
-  meta.want([
-    ...items.filter(i => i.kind === 'movie').map(i => ['movie', metaName(i)]),
-    ...[...shows.values()].map(s => ['tv', s.name]),
-  ]);
+  const movies = pool('movie', 'year').map(i => ['movie', metaName(i)]);
+  const tv = [...shows.values()].map(s => ['tv', s.name]);
+  const list = [];
+  for (let n = 0; n < Math.max(movies.length, tv.length); n++) {
+    if (n < movies.length) list.push(movies[n]);
+    if (n < tv.length) list.push(tv[n]);
+  }
+  meta.want(list);
 }
 
 async function fetchJson(url, headers) {
@@ -273,16 +282,36 @@ async function refreshLibrary() {
   return summary();
 }
 
-const guideLink = () => config && (config.epgUrl || playlistEpg || lib.apiGuideUrl(config.url));
+// Where the guide might be, best first: the link pasted in Settings, the one the playlist names,
+// then the guides that Apollo-style providers publish beside their lists. Labels only, never the
+// links themselves, go into notes.
+function guideLinks() {
+  if (!config) return [];
+  const seen = new Set();
+  return [['your guide link', config.epgUrl], ["the playlist's guide link", playlistEpg],
+    ...lib.apiGuideUrls(config.url).map((u, n) => [n ? 'the automatic 7-day guide' : 'the automatic guide', u])]
+    .filter(([, url]) => url && !seen.has(url) && seen.add(url));
+}
+const guideLink = () => guideLinks().length > 0;
 
+// Tries each link until one gives listings for at least one channel.
 async function fetchGuide() {
-  const epg = guideLink();
-  if (!epg) return { guide: null, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
-  try {
-    const res = await request(epg, 300000);
-    const fresh = await lib.parseXmltv(res.body, items.filter(i => i.kind === 'live'));
-    return { guide: fresh, note: `Guide: ${Object.keys(fresh).length} channels have listings` };
-  } catch (e) { return { guide: null, note: 'Guide could not be loaded: ' + reason(e) }; }
+  const links = guideLinks();
+  if (!links.length) return { guide: null, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
+  const live = items.filter(i => i.kind === 'live');
+  const failed = [];
+  let empty = null;
+  for (const [label, url] of links) {
+    try {
+      const res = await request(url, 300000);
+      const fresh = await lib.parseXmltv(res.body, live);
+      const count = Object.keys(fresh).length;
+      if (!count) { empty = empty || fresh; failed.push(`${label} had no listings for your channels`); continue; }
+      const also = failed.length ? ` (from ${label}; ${failed.join('; ')})` : '';
+      return { guide: fresh, note: `Guide: ${count.toLocaleString()} channels have listings${also}` };
+    } catch (e) { failed.push(`${label}: ${reason(e)}`); }
+  }
+  return { guide: empty, note: `Guide could not be loaded. ${failed.map(f => f[0].toUpperCase() + f.slice(1)).join('. ')}.` };
 }
 
 // A failed download keeps whatever guide we already had.
@@ -432,12 +461,15 @@ const handlers = {
     const m = new Map();
     for (const i of pool(kind)) m.set(i.group, (m.get(i.group) || 0) + 1);
     const list = [...m].map(([name, count]) => ({ name, count }));
-    return kind === 'live' ? list : lib.sortGroups(list);   // live keeps the provider's order
+    if (kind === 'live') return list;                        // live keeps the provider's order
+    // Some providers file every show under its own name, which makes no useful category.
+    if (list.length > 20 && list.length > pool(kind).length / 2) return [];
+    return lib.sortGroups(list);
   },
   genres(kind) {
     if (!meta || kind === 'live') return [];
     const counts = new Map();
-    for (const i of pool(kind)) for (const g of (metaFor(i) || {}).g || []) counts.set(g, (counts.get(g) || 0) + 1);
+    for (const i of pool(kind)) for (const g of new Set((metaFor(i) || {}).g)) counts.set(g, (counts.get(g) || 0) + 1);
     const names = meta.data.genres[kind === 'movie' ? 'movie' : 'tv'] || {};
     return [...counts].filter(([id]) => names[id]).map(([id, count]) => ({ id, name: names[id], count }))
       .sort((a, b) => a.name.localeCompare(b.name));

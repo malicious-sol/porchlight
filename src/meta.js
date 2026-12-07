@@ -60,8 +60,7 @@ class MetaStore {
     this.fetchJson = fetchJson;
     this.key = '';
     this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0 };
-    this.queue = [];                       // [kind, name] pairs, front first
-    this.queued = new Set();
+    this.resetQueue();
     this.running = 0;
     this.last = 0;
     this.state = 'off';                    // off | ready | bad-key | offline
@@ -87,8 +86,18 @@ class MetaStore {
     } catch { /* tried again with the next change */ }
   }
   saveSoon() { if (!this.saveTimer) { this.saveTimer = setTimeout(() => this.save(), 10000); this.saveTimer.unref?.(); } }
+  // Titles to look up, as [kind, name, key]. "front" holds the ones on screen, looked up first;
+  // "back" holds everything else in order. A key leaves "queued" once it is done or dropped, so
+  // copies left behind in either list are skipped.
+  resetQueue() {
+    this.front = [];
+    this.back = [];
+    this.backAt = 0;
+    this.queued = new Set();
+    this.inFlight = new Set();
+  }
   clear() {
-    this.queue = []; this.queued.clear();
+    this.resetQueue();
     this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0 };
     clearTimeout(this.saveTimer); this.saveTimer = null;
     fs.rmSync(this.path, { force: true });
@@ -114,19 +123,34 @@ class MetaStore {
     return !!r && (r.t || Date.now() - r.at < MISS_RETRY);
   }
 
-  // Adds titles to look up. front = the ones on screen now.
+  // Adds titles to look up. front = the ones on screen now: they jump ahead, even of titles
+  // that were already waiting.
   want(list, front = false) {
-    const fresh = [];
+    const batch = [], keys = new Set();
     for (const [kind, name] of list) {
       const k = MetaStore.titleKey(kind, name);
-      if (this.known(kind, name) || this.queued.has(k)) continue;
+      if (this.known(kind, name) || keys.has(k)) continue;
+      if (!front && this.queued.has(k)) continue;
+      keys.add(k);
       this.queued.add(k);
-      fresh.push([kind, name]);
+      batch.push([kind, name, k]);
     }
-    if (front) this.queue.unshift(...fresh); else for (const x of fresh) this.queue.push(x);
+    if (front) this.front = [...batch, ...this.front.filter(e => !keys.has(e[2]))];
+    else for (const e of batch) this.back.push(e);
     this.pump();
   }
-  pending() { return this.queue.length + this.running; }
+  pending() { return this.queued.size; }
+
+  next() {
+    const usable = e => this.queued.has(e[2]) && !this.inFlight.has(e[2]);
+    while (this.front.length) { const e = this.front.shift(); if (usable(e)) return e; }
+    while (this.backAt < this.back.length) {
+      const e = this.back[this.backAt++];
+      if (this.backAt > 10000 && this.backAt * 2 > this.back.length) { this.back = this.back.slice(this.backAt); this.backAt = 0; }
+      if (usable(e)) return e;
+    }
+    return null;
+  }
 
   async request(pathAndQuery, key) {
     const wait = this.last + SPACING - Date.now();
@@ -183,18 +207,20 @@ class MetaStore {
       this.listsTried = Date.now();
       this.listsJob = this.refreshLists().catch(() => {}).finally(() => { this.listsJob = null; });
     }
-    while (this.running < CONCURRENCY && this.queue.length) {
-      const [kind, name] = this.queue.shift();
-      const k = MetaStore.titleKey(kind, name);
+    while (this.running < CONCURRENCY) {
+      const entry = this.next();
+      if (!entry) break;
+      const [kind, name, k] = entry;
       this.running++;
+      this.inFlight.add(k);
       this.lookup(kind, name)
         .then(r => { this.data.titles[k] = r; this.queued.delete(k); this.changed.add(k); this.flushSoon(); this.saveSoon(); })
         .catch(e => {
-          if (e.retry) { this.queue.push([kind, name]); this.last = Math.max(this.last, Date.now() + e.pause); }
+          if (e.retry) { this.back.push(entry); this.last = Math.max(this.last, Date.now() + e.pause); }
           else this.queued.delete(k);
-          if (this.state === 'bad-key') { this.queue = []; this.queued.clear(); }
+          if (this.state === 'bad-key') this.resetQueue();
         })
-        .finally(() => { this.running--; this.pump(); if (!this.pending()) this.save(); });
+        .finally(() => { this.running--; this.inFlight.delete(k); this.pump(); if (!this.pending()) this.save(); });
     }
   }
 
