@@ -11,26 +11,42 @@ You need Node.js 22.12 or newer.
 ```sh
 npm install          # also downloads Electron for your system
 npm start            # run the app from source
-npm test             # parser tests
-npm run package:win  # build dist/Porchlight-win32-x64
+npm test             # parser and TMDB tests
+npm run dist:win     # build dist/Porchlight-Setup-<version>.exe (on Windows; Linux needs Wine)
 ```
 
-`package:win` works on Windows, macOS and Linux. Zip the `dist/Porchlight-win32-x64` folder
-and copy it to the PC. Every push to `main` and every pull request also builds it on GitHub:
-open the run under **Actions** and download **Porchlight-win32-x64** (kept for 7 days).
+Every pull request builds the installer on GitHub: open the run under **Actions** and download
+**Porchlight-Setup** (kept for 7 days).
 
-Never commit a real playlist, guide link or login, in code, tests or fixtures.
+Never commit a real playlist, guide link, login or API key, in code, tests or fixtures.
+
+## Releases and updates
+
+Installed copies check this repository's GitHub Releases at start-up and every 6 hours,
+download a newer version in the background, and install it when the app closes (or at once
+from the button in the sidebar or Settings).
+
+To release: raise `version` in `package.json` and update `build/release-notes.md` in the pull
+request. When it is merged, the **release** job on `main` builds the installer and publishes it
+as release `v<version>`. Merges that keep the same version publish nothing.
+
+## Posters and details
+
+Movie and show details come from [TMDB](https://www.themoviedb.org/). Each user adds their own
+free API key in Settings; it is stored encrypted with the playlist link. Results are cached in
+`meta.json` in the app's data folder. This product uses the TMDB API but is not endorsed or
+certified by TMDB.
 
 ## Layout
 
 - `src/main.js`: main process. Keeps the settings, library, guide, favourites and progress,
-  does all network requests, and answers the window over IPC.
-- `src/lib.js`: M3U, episode and XMLTV parsing, covered by `test/lib.test.js`.
+  does all network requests, checks for updates, and answers the window over IPC.
+- `src/lib.js`: M3U, episode and XMLTV parsing and sorting, covered by `test/lib.test.js`.
+- `src/meta.js`: TMDB lookups and the `meta.json` cache, covered by `test/meta.test.js`.
 - `src/preload.js`: exposes the IPC calls to the window as `window.api`.
 - `src/ui/`: the window (`index.html`, `app.js`, `style.css`) and the vendored players
   (hls.js 1.7.4, mpegts.js 1.8.2).
-- `build/READ ME FIRST.txt`: copied next to `Porchlight.exe` in the build.
-- `scripts/package.mjs`: the Windows build.
+- `build/release-notes.md`: the notes published with the next release.
 
-Settings and the library are stored encrypted in `%APPDATA%\Porchlight`; favourites and
-progress are in `user.json` there.
+Settings and the library are stored encrypted in `%APPDATA%\Porchlight`; favourites, progress
+and sort choices are in `user.json` there, and TMDB details in `meta.json`.

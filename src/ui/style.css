@@ -12,6 +12,9 @@ input, textarea { width:100%; background:var(--panel); border:1px solid var(--li
 #nav button { text-align:left; background:none; border-color:transparent; color:var(--dim); }
 #nav button.on { background:var(--raise); color:var(--text); box-shadow:inset 3px 0 0 var(--accent); }
 #nav .bottom { margin-top:auto; }
+#nav .bottom + .bottom { margin-top:6px; }
+#updateBar { background:var(--raise); border:1px solid var(--accent); border-radius:10px; padding:10px; font-size:13px; }
+#nav #updateBar button { width:100%; margin-top:8px; text-align:center; background:var(--accent); border-color:var(--accent); color:#1c1405; font-weight:600; }
 .brand { display:flex; align-items:center; gap:9px; font-weight:700; font-size:17px; padding:0 8px 18px; }
 .lamp { width:11px; height:11px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px 3px #f2a93b88; }
 main { flex:1; min-width:0; display:flex; flex-direction:column; }

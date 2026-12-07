@@ -314,6 +314,33 @@ async function searchPage() {
   await search(lastSearch);
 }
 
+// ---------- updates ----------
+function updateLine(u) {
+  const when = u.checkedAt ? ` (checked ${clock(u.checkedAt)})` : '';
+  return {
+    'not-installed': 'Updates arrive by themselves once Porchlight is installed with the installer.',
+    off: '', idle: 'Checking for updates shortly.', checking: 'Checking for updates…',
+    current: `You have the latest version${when}.`,
+    downloading: `Downloading version ${u.next}… ${u.percent || 0}%`,
+    ready: `Version ${u.next} is ready. It installs when you close Porchlight, or restart now.`,
+    error: `Could not check for updates: ${u.error}`,
+  }[u.state] || '';
+}
+const restartButton = () => el('button', { className: 'primary', onclick: () => api.installUpdate() }, 'Restart and update');
+function showUpdate(u) {
+  const bar = $('#updateBar');
+  bar.hidden = u.state !== 'ready';
+  if (u.state === 'ready') bar.replaceChildren(el('div', {}, `Version ${u.next} is ready.`), restartButton());
+  const box = $('#updateBox');
+  if (box) box.replaceChildren(
+    el('p', {}, `Porchlight ${u.version}`), el('p', { className: 'dim' }, updateLine(u)),
+    el('div', { className: 'actions' },
+      u.state === 'ready' ? restartButton() : ['idle', 'current', 'error'].includes(u.state)
+        ? el('button', { onclick: async () => showUpdate(await api.checkForUpdates()) }, 'Check now') : null,
+      el('button', { onclick: () => api.openLink('releases') }, "What's new")));
+}
+api.onUpdate(showUpdate);
+
 function tmdbLine(t) {
   if (!t.hasKey) return 'No key yet. Posters, genres and plots need a free TMDB key.';
   if (t.state === 'bad-key') return 'TMDB stopped accepting the key. Paste it again, or make a new one.';
@@ -388,12 +415,14 @@ async function settingsPage() {
     form, status,
     s.hasUrl ? el('div', {}, el('h2', {}, 'Posters and details'), tmdbForm, tmdbStatus,
       el('p', { className: 'small dim' }, 'This product uses the TMDB API but is not endorsed or certified by TMDB.')) : null,
+    el('h2', {}, 'Updates'), el('div', { id: 'updateBox', className: 'form' }),
     summary.loadedAt ? el('div', {},
       el('h2', {}, 'Library'),
       el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
       el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
       summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes by itself every 12 hours.`) : null) : null)));
+  showUpdate(await api.updateStatus());
 }
 
 // ---------- player ----------
@@ -594,3 +623,4 @@ document.addEventListener('keydown', e => {
 });
 document.querySelectorAll('#nav button').forEach(b => { b.onclick = () => go(b.dataset.page); });
 go('home');
+api.updateStatus().then(showUpdate);

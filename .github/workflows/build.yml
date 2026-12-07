@@ -10,9 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -24,9 +24,62 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm test
-      - run: npm run package:win
+
+  # Pull requests: build the installer to try out. Nothing is published.
+  installer:
+    if: github.event_name != 'push'
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm run dist:win
       - uses: actions/upload-artifact@v7
         with:
-          name: Porchlight-win32-x64
-          path: dist/Porchlight-win32-x64
+          name: Porchlight-Setup
+          path: dist/Porchlight-Setup-*.exe
           retention-days: 7
+
+  # main: when package.json has a version that has no release yet, build it and publish it as a
+  # GitHub Release. Installed copies of Porchlight pick it up from there.
+  release:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check whether this version is already released
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if gh api "repos/${{ github.repository }}/releases/tags/v$version" > /dev/null 2>&1; then
+            echo "v$version is already released; nothing to publish."
+            echo "publish=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.publish == 'yes'
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - if: steps.check.outputs.publish == 'yes'
+        run: npx electron-builder --win nsis --x64 --publish always
+        env:
+          GH_TOKEN: ${{ github.token }}

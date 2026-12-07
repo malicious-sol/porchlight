@@ -9,6 +9,7 @@ const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 const GUIDE_MAX_AGE = 12 * 3600000;      // the guide keeps 36 hours, so refresh it well before it runs out
 const GUIDE_CHECK_EVERY = 30 * 60000;
+const UPDATE_CHECK_EVERY = 6 * 3600000;
 
 let win, ses;
 let unresolvedHost = '';                 // host name only, never the full link
@@ -19,7 +20,11 @@ let user = { favourites: [], progress: {}, prefs: {} };
 const SORTS = ['added', 'year', 'az'];
 const DEFAULT_SORT = { movie: 'year', show: 'az' };
 // Pages Settings may open in the browser. Nothing else leaves the app.
-const LINKS = { 'tmdb-api': 'https://www.themoviedb.org/settings/api', 'tmdb': 'https://www.themoviedb.org/' };
+const LINKS = {
+  'tmdb-api': 'https://www.themoviedb.org/settings/api',
+  'tmdb': 'https://www.themoviedb.org/',
+  'releases': 'https://github.com/malicious-sol/porchlight/releases',
+};
 let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, rebuilt with the library
 let items = [], byId = new Map(), shows = new Map(), guide = {};
 let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
@@ -142,6 +147,41 @@ function trending(kind) {
     if (m && rank.has(m.t) && !seen.has(m.t)) { seen.add(m.t); found.push([rank.get(m.t), i]); }
   }
   return found.sort((a, b) => a[0] - b[0]).map(x => x[1]);
+}
+
+// ---------- updates ----------
+// New versions are published as GitHub Releases of the app's public repository. An installed copy
+// downloads one in the background and installs it when Porchlight closes, or at once on request.
+let updater = null;
+let update = { state: 'off', version: app.getVersion(), next: '', percent: 0, checkedAt: 0, error: '' };
+
+function setUpdate(change) {
+  update = { ...update, ...change };
+  if (win && !win.isDestroyed()) win.webContents.send('update', update);
+}
+
+function startUpdates() {
+  // Only the installed app can update itself; a copy unzipped by hand or run from source cannot.
+  if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return setUpdate({ state: 'not-installed' });
+  try { updater = require('electron-updater').autoUpdater; }
+  catch { return setUpdate({ state: 'not-installed' }); }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('checking-for-update', () => setUpdate({ state: 'checking', error: '' }));
+  updater.on('update-not-available', () => setUpdate({ state: 'current', checkedAt: Date.now() }));
+  updater.on('update-available', i => setUpdate({ state: 'downloading', next: i.version, percent: 0, checkedAt: Date.now() }));
+  updater.on('download-progress', p => setUpdate({ state: 'downloading', percent: Math.floor(p.percent) }));
+  updater.on('update-downloaded', i => setUpdate({ state: 'ready', next: i.version, percent: 100 }));
+  updater.on('error', e => setUpdate({ state: 'error', error: reason(e).split('\n')[0].slice(0, 200) }));
+  setUpdate({ state: 'idle' });
+  setTimeout(checkForUpdates, 15000);
+  setInterval(checkForUpdates, UPDATE_CHECK_EVERY);
+}
+
+function checkForUpdates() {
+  if (!updater || update.state === 'downloading' || update.state === 'ready') return update;
+  updater.checkForUpdates().catch(e => setUpdate({ state: 'error', error: reason(e) }));
+  return update;
 }
 
 async function request(url, ms = 180000) {
@@ -462,6 +502,13 @@ const handlers = {
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
   openLink(which) { if (LINKS[which]) shell.openExternal(LINKS[which]); },
+  updateStatus: () => update,
+  checkForUpdates,
+  installUpdate() {
+    if (update.state !== 'ready') throw new Error('No update is ready yet.');
+    saveUser();
+    setImmediate(() => updater.quitAndInstall(true, true));   // silent install, then start again
+  },
 };
 
 function applyUserAgent() { ses.setUserAgent(config?.userAgent || DEFAULT_UA); }
@@ -520,6 +567,7 @@ else {
     }
     startMeta();
     createWindow();
+    startUpdates();
     setTimeout(refreshGuideIfStale, 5000);
     setInterval(refreshGuideIfStale, GUIDE_CHECK_EVERY);
   });

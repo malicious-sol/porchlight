@@ -1,17 +1,63 @@
 {
   "name": "porchlight",
   "productName": "Porchlight",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Personal M3U player",
+  "author": "Porchlight",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "package:win": "node scripts/package.mjs"
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
-    "@electron/packager": "^20.3.1",
-    "electron": "45.6.1"
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.porchlight.player",
+    "productName": "Porchlight",
+    "copyright": "Porchlight",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**",
+      "licenses/**",
+      "package.json"
+    ],
+    "electronLanguages": [
+      "en-GB",
+      "en-US",
+      "fr"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Porchlight-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "malicious-sol",
+        "repo": "porchlight",
+        "releaseType": "release"
+      }
+    ]
   }
 }
