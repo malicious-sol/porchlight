@@ -13,13 +13,7 @@ mkdir -p "$OUT" media
 failed=0
 
 say() { echo "== $*"; }
-# What has focus, from the accessibility tree (Compose reports the focused button or card).
-focus() {
-  timeout 15 adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || { echo "?"; return; }
-  adb shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep 'focused="true"' | grep -o '\(text\|content-desc\)="[^"]\+"' | head -3 | tr '\n' ' '
-  echo
-}
-shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1, focus: $(focus)"; }
+shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1"; }
 key() { for k in "$@"; do adb shell input keyevent "KEYCODE_$k"; sleep 0.7; done; }
 # Into the side menu from anywhere on a page: Left until there is nothing further left.
 menu() { key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT; }
@@ -29,7 +23,8 @@ if [ ! -f media/clip.ts ]; then
   say "Test pictures and sound"
   ffmpeg -loglevel error -y -f lavfi -i "testsrc=size=640x360:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 10 \
     -c:v libx264 -preset veryfast -crf 34 -pix_fmt yuv420p -g 50 -c:a aac -b:a 32k -ac 2 -f mpegts media/clip.ts
-  ffmpeg -loglevel error -y -i media/clip.ts -c copy -movflags +faststart media/clip.mp4
+  ffmpeg -loglevel error -y -f lavfi -i "testsrc=size=480x270:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 45 \
+    -c:v libx264 -preset veryfast -crf 38 -pix_fmt yuv420p -g 50 -c:a aac -b:a 24k -ac 2 -movflags +faststart media/clip.mp4
 fi
 
 say "Fake provider on port $PORT"
@@ -78,7 +73,9 @@ key DPAD_CENTER
 shot 10-movie-playing 5
 key DPAD_DOWN
 shot 11-player-options 1
-key BACK BACK
+key BACK
+shot 12-options-closed 1
+key BACK
 shot 12-back-to-details
 key BACK
 shot 13-back-to-movies

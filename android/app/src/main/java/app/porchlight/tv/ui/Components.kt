@@ -118,8 +118,9 @@ fun PillButton(
         modifier = modifier.height(40.dp),
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(20.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (primary) Pal.accent.copy(alpha = 0.9f) else Pal.raise.copy(alpha = 0.85f),
-            contentColor = if (primary) Pal.onAccent else Pal.text,
+            // Only the focused button is bright; the main one shows its colour in its text until then.
+            containerColor = Pal.raise.copy(alpha = 0.85f),
+            contentColor = if (primary) Pal.accent else Pal.text,
             focusedContainerColor = if (primary) Pal.accent else Pal.text,
             focusedContentColor = Pal.onAccent,
             pressedContainerColor = Pal.accent,
