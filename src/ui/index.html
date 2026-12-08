@@ -8,14 +8,15 @@
 </head>
 <body>
 <nav id="nav">
-  <div class="brand"><span class="lamp"></span>Porchlight</div>
-  <button data-page="home">Home</button>
-  <button data-page="live">Live TV</button>
-  <button data-page="movie">Movies</button>
-  <button data-page="show">Shows</button>
-  <button data-page="search">Search</button>
+  <div class="brand"><span class="lamp"></span><span class="label">Porchlight</span></div>
+  <button data-page="home" title="Home"><span class="label">Home</span></button>
+  <button data-page="live" title="Live TV"><span class="label">Live TV</span></button>
+  <button data-page="movie" title="Movies"><span class="label">Movies</span></button>
+  <button data-page="show" title="Shows"><span class="label">Shows</span></button>
+  <button data-page="search" title="Search"><span class="label">Search</span></button>
   <div id="updateBar" class="bottom" hidden></div>
-  <button data-page="settings" class="bottom">Settings</button>
+  <button data-page="settings" class="bottom" title="Settings"><span class="label">Settings</span></button>
+  <button id="sidebarToggle" title="Icons only"><span class="label">Collapse</span></button>
 </nav>
 <main id="main"></main>
 <div id="player" hidden>
