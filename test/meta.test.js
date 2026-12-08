@@ -54,6 +54,7 @@ describe('MetaStore', () => {
       const q = u.searchParams.get('query');
       const films = { 'Fast Film': { id: 1, title: 'Fast Film', release_date: '2026-01-01', poster_path: '/p1.jpg', backdrop_path: '/b1.jpg', genre_ids: [28], vote_average: 7.34, overview: 'Cars.' },
         'Funny Film': { id: 2, title: 'Funny Film', release_date: '2025-05-05', poster_path: '/p2.jpg', genre_ids: [35], vote_average: 6 } };
+      if (p === '/tv/9/season/1/episode/2') return { status: 200, body: { name: 'The Second One', still_path: '/s2.jpg' } };
       if (p === '/search/movie') return { status: 200, body: { results: films[q] ? [films[q]] : [] } };
       if (p === '/search/tv') return { status: 200, body: { results: q === 'Big Show' ? [{ id: 9, name: 'Big Show', first_air_date: '2011-01-01', poster_path: '/p9.jpg', genre_ids: [18] }] : [] } };
       return { status: 404, body: null };
@@ -128,6 +129,28 @@ describe('MetaStore', () => {
     assert.equal(searches.filter(q => q === 'Big Show').length, 1, 'looked up once');
     assert.equal(new Set(searches).size, 42, 'every title was looked up');
     assert.equal(store.pending(), 0);
+  });
+
+  test('episode names and stills are fetched once and reported', async () => {
+    const file = tmp(), tmdb = fakeTmdb();
+    const store = new MetaStore(file, tmdb.fetchJson);
+    const changed = [];
+    store.onChange(keys => changed.push(...keys));
+    store.setKey('k');
+    store.wantEpisodes([[9, 1, 2], [9, 1, 3], [9, 1, 2]]);
+    await new Promise(r => setTimeout(r, 700));
+    const e = store.episode(9, 1, 2);
+    assert.equal(e.n, 'The Second One');
+    assert.equal(store.still(e), 'https://image.tmdb.org/t/p/w780/s2.jpg');
+    assert.equal(store.episode(9, 1, 3), null, 'TMDB does not have it');
+    assert.deepEqual(changed.sort(), ['episode:9:1:2', 'episode:9:1:3']);
+    const calls = () => tmdb.calls.filter(u => u.includes('/episode/')).length;
+    assert.equal(calls(), 2);
+    store.wantEpisodes([[9, 1, 2], [9, 1, 3]]);            // known, and a miss is remembered
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal(calls(), 2);
+    store.save();
+    assert.equal(new MetaStore(file, tmdb.fetchJson).episode(9, 1, 2).n, 'The Second One');
   });
 
   test('clear forgets everything', async () => {

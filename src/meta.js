@@ -59,8 +59,9 @@ class MetaStore {
     this.path = path;
     this.fetchJson = fetchJson;
     this.key = '';
-    this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0 };
+    this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0, episodes: {} };
     this.resetQueue();
+    this.episodeQueue = [];
     this.running = 0;
     this.last = 0;
     this.state = 'off';                    // off | ready | bad-key | offline
@@ -98,7 +99,8 @@ class MetaStore {
   }
   clear() {
     this.resetQueue();
-    this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0 };
+    this.episodeQueue = [];
+    this.data = { titles: {}, genres: { movie: {}, tv: {} }, trending: { movie: [], tv: [] }, listsAt: 0, episodes: {} };
     clearTimeout(this.saveTimer); this.saveTimer = null;
     fs.rmSync(this.path, { force: true });
   }
@@ -140,6 +142,42 @@ class MetaStore {
     this.pump();
   }
   pending() { return this.queued.size; }
+
+  // Episode names and stills (wide pictures) for Continue watching, by TMDB show id, season and
+  // episode. Each is fetched once, and only for the episodes Home shows.
+  static episodeKey(t, season, episode) { return `${t}:${season}:${episode}`; }
+  episode(t, season, episode) {
+    const r = this.data.episodes[MetaStore.episodeKey(t, season, episode)];
+    return r && (r.n || r.s) ? r : null;
+  }
+  wantEpisodes(list) {
+    for (const [t, season, episode] of list) {
+      const k = MetaStore.episodeKey(t, season, episode);
+      const r = this.data.episodes[k];
+      if (!t || (r && (r.n || r.s || Date.now() - r.at < MISS_RETRY)) || this.episodeQueue.some(e => e[3] === k)) continue;
+      this.episodeQueue.push([t, season, episode, k]);
+    }
+    this.pumpEpisodes();
+  }
+  pumpEpisodes() {
+    if (this.episodeJob || this.state !== 'ready' || !this.episodeQueue.length) return;
+    this.episodeJob = (async () => {
+      while (this.episodeQueue.length && this.state === 'ready') {
+        const [t, season, episode, k] = this.episodeQueue[0];
+        try {
+          const r = await this.api(`/tv/${t}/season/${season}/episode/${episode}`);
+          this.data.episodes[k] = { n: String(r.name || '').slice(0, 200), s: r.still_path || '', at: Date.now() };
+        } catch (e) {
+          if (e.retry) break;                                    // offline or busy: try again next time
+          this.data.episodes[k] = { at: Date.now() };            // TMDB does not have this episode
+        }
+        this.episodeQueue.shift();
+        this.changed.add('episode:' + k);
+        this.flushSoon();
+        this.saveSoon();
+      }
+    })().catch(() => {}).finally(() => { this.episodeJob = null; });
+  }
 
   next() {
     const usable = e => this.queued.has(e[2]) && !this.inFlight.has(e[2]);
@@ -235,6 +273,7 @@ class MetaStore {
 
   poster(r, size = 'w342') { return r && r.p ? IMAGES + size + r.p : ''; }
   backdrop(r, size = 'w1280') { return r && r.b ? IMAGES + size + r.b : ''; }
+  still(r, size = 'w780') { return r && r.s ? IMAGES + size + r.s : ''; }
   genreNames(kind, r) {
     const names = this.data.genres[kind === 'movie' ? 'movie' : 'tv'] || {};
     return [...new Set((r && r.g || []).map(id => names[id]).filter(Boolean))];
