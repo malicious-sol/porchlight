@@ -1,3 +1,1 @@
-- Live TV guide: a guide that downloaded but matched none of your channels no longer counts as up to date, so the free US and Canada guides are tried right away instead of 12 hours later.
-- A guide link you paste in Settings is now also matched to your channels by name, not only by channel id.
-- Channels without listings just show their name (no more "No info").
+- Live TV playback: the seek bar and changing times are hidden. A red LIVE label shows next to the title; after a pause it turns grey and reads GO LIVE, and clicking it jumps back to what is on now.

@@ -592,7 +592,11 @@ async function play(id) {
   await saveProgress();
   playing = item;
   $('#player').hidden = false;
-  $('#playing').textContent = item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name;
+  $('#playing').replaceChildren(item.kind === 'live' ? el('button', { id: 'liveBadge', className: 'liveBadge', title: 'Jump to live', onclick: goLive }, 'LIVE') : '',
+    item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name);
+  // Live streams have no fixed length: hide the seek bar and the time, which only count the buffer.
+  $('#player').classList.toggle('live', item.kind === 'live');
+  behind = false;
   $('#next').hidden = !item.nextId;
   begin(item);
 }
@@ -631,6 +635,28 @@ video.addEventListener('timeupdate', () => {
   if (Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveProgress(); }
 });
 video.addEventListener('pause', () => saveProgress());
+
+// Live: after a pause the stream carries on from where it stopped. The LIVE badge turns grey while
+// behind, and clicking it jumps back to the live edge.
+const liveEdge = () => (video.seekable.length ? video.seekable.end(video.seekable.length - 1) : NaN);
+// (How far a stream's buffer reaches differs a lot between providers, so "behind" means the
+// viewer paused since joining or last jumping to live.)
+let behind = false;
+function goLive() {
+  const edge = liveEdge();
+  if (Number.isFinite(edge)) video.currentTime = Math.max(0, edge - 3);
+  behind = false;
+  video.play();
+  markBehind();
+}
+function markBehind() {
+  const badge = $('#liveBadge');
+  if (!badge) return;
+  if (video.paused) behind = true;
+  badge.classList.toggle('behind', behind);
+  badge.textContent = behind ? 'GO LIVE' : 'LIVE';
+}
+for (const e of ['pause', 'play']) video.addEventListener(e, markBehind);
 video.addEventListener('ended', async () => {
   await saveProgress();
   if (playing && playing.nextId) play(playing.nextId);
@@ -663,6 +689,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if ($('#player').classList.contains('full')) api.fullscreen(false); else closePlayer(); }
   else if (e.key === 'f') api.fullscreen();
   else if (e.key === ' ' && e.target !== video) { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
+  else if (playing && playing.kind === 'live') return;
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 10;
   else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 10;
 });
