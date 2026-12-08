@@ -178,6 +178,11 @@ describe('parseXmltv', () => {
     assert.deepEqual(titles(await lib.parseXmltv(stream, channels, now)), want);
   });
 
+  test('also reads a Node stream, as the public DNS download gives', async () => {
+    const { Readable } = require('node:stream');
+    assert.deepEqual(titles(await lib.parseXmltv(Readable.from([zlib.gzipSync(xml)]), channels, now)), want);
+  });
+
   test('an empty body gives an empty guide', async () => {
     assert.deepEqual(await lib.parseXmltv(webStream(''), channels, now), {});
   });

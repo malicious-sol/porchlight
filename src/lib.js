@@ -108,7 +108,8 @@ async function parseXmltv(webStream, channels, now = Date.now()) {
   for (const [k, ids] of byTvg) targets.set(k, new Set(ids));
   const guide = {};
 
-  let source = Readable.fromWeb(webStream);
+  // A fetch() body (web stream) or a Node stream.
+  let source = typeof webStream.getReader === 'function' ? Readable.fromWeb(webStream) : webStream;
   const iterator = source[Symbol.asyncIterator]();
   const first = await iterator.next();
   if (first.done) return guide;

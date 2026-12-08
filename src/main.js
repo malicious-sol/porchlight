@@ -1,6 +1,9 @@
 const { app, BrowserWindow, ipcMain, session, safeStorage, Menu, net, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
+const dns = require('dns');
 const { execFile } = require('child_process');
 const lib = require('./lib');
 const { MetaStore } = require('./meta');
@@ -214,6 +217,54 @@ async function request(url, ms = 180000) {
   return res;
 }
 const playlist = async (url, kind) => lib.parseM3U(await (await request(url)).text(), kind);
+
+// ---------- public DNS fallback ----------
+// Some guides live on a storage server that this PC's own DNS cannot find even though it exists.
+// When a normal lookup has failed, downloadPublicDns asks a public DNS-over-HTTPS service for the
+// address instead. Certificates are still checked against the real host name.
+const PUBLIC_DNS = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve'];
+
+async function publicLookup(host) {
+  let lastError;
+  for (const server of PUBLIC_DNS) {
+    try {
+      const res = await net.fetch(`${server}?name=${encodeURIComponent(host)}&type=A`,
+        { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(10000) });
+      const body = await res.json();
+      const found = (body.Answer || []).filter(r => r.type === 1).map(r => r.data);
+      if (found.length) return found[0];
+      lastError = new Error(`"${host}" does not exist, even on public DNS`);
+    } catch (e) { lastError = lastError || e; }
+  }
+  throw lastError;
+}
+
+function lookupWithFallback(host, options, cb) {
+  dns.lookup(host, options, (err, address, family) => {
+    if (!err) return cb(null, address, family);
+    publicLookup(host).then(ip => (options && options.all ? cb(null, [{ address: ip, family: 4 }]) : cb(null, ip, 4)), cb);
+  });
+}
+
+// GET that follows redirects and resolves names through the fallback. Resolves to the response stream.
+function downloadPublicDns(url, ms = 300000, hops = 5) {
+  const u = new URL(url);
+  const client = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
+  if (!client) return Promise.reject(new Error('unsupported link'));
+  return new Promise((resolve, reject) => {
+    const req = client.get(u, { headers: { 'User-Agent': config?.userAgent || DEFAULT_UA }, lookup: lookupWithFallback, timeout: ms }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (!hops) return reject(new Error('too many redirects'));
+        return resolve(downloadPublicDns(new URL(res.headers.location, u).href, ms, hops - 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`the server answered ${res.statusCode}`)); }
+      resolve(res);
+    });
+    req.on('timeout', () => req.destroy(new Error('timed out')));
+    req.on('error', reject);
+  });
+}
 // Not target.push(...source): spreading a very large list overflows the call stack.
 const append = (target, source) => { for (const x of source) target.push(x); };
 const reason = e => String(e && e.message || e).replace(/https?:\/\/\S+/g, '[link]');
@@ -303,11 +354,19 @@ async function fetchGuide() {
   let empty = null;
   for (const [label, url] of links) {
     try {
-      const res = await request(url, 300000);
-      const fresh = await lib.parseXmltv(res.body, live);
+      let body, via = '';
+      try { body = (await request(url, 300000)).body; }
+      catch (e) {
+        // This PC could not find the guide's server: look it up on public DNS instead.
+        if (!/ERR_NAME_NOT_RESOLVED/.test(e.message)) throw e;
+        const host = unresolvedHost;
+        body = await downloadPublicDns(url).catch(e2 => { throw new Error(`${e.message}; public DNS: ${reason(e2)}`); });
+        via = host ? `, found ${host} through public DNS` : ', found through public DNS';
+      }
+      const fresh = await lib.parseXmltv(body, live);
       const count = Object.keys(fresh).length;
       if (!count) { empty = empty || fresh; failed.push(`${label} had no listings for your channels`); continue; }
-      const also = failed.length ? ` (from ${label}; ${failed.join('; ')})` : '';
+      const also = failed.length || via ? ` (from ${label}${via}${failed.length ? '; ' + failed.join('; ') : ''})` : '';
       return { guide: fresh, note: `Guide: ${count.toLocaleString()} channels have listings${also}` };
     } catch (e) { failed.push(`${label}: ${reason(e)}`); }
   }
