@@ -140,16 +140,16 @@ body.icons #nav .label, body.icons #updateBar div { display:none; }
 body.icons #nav > button { justify-content:center; padding-left:0; padding-right:0; }
 body.icons .brand { padding:0; justify-content:center; }
 body.icons #updateBar { padding:6px; }
-body.icons #nav #updateBar button { margin-top:0; font-size:0; }
-body.icons #nav #updateBar button::before { content:"↻"; font-size:16px; }
+body.icons #nav #updateBar button { display:flex; align-items:center; justify-content:center; height:32px; margin-top:0; padding:0; font-size:0; }
+body.icons #nav #updateBar button::before { content:"↻"; font-size:17px; line-height:1; }
 @media (max-width:1000px) {
   #nav { width:68px; }
   #nav .label, #updateBar div, #nav #sidebarToggle { display:none; }
   #nav > button { justify-content:center; padding-left:0; padding-right:0; }
   .brand { padding:0; justify-content:center; }
   #updateBar { padding:6px; }
-  #nav #updateBar button { margin-top:0; font-size:0; }
-  #nav #updateBar button::before { content:"↻"; font-size:16px; }
+  #nav #updateBar button { display:flex; align-items:center; justify-content:center; height:32px; margin-top:0; padding:0; font-size:0; }
+  #nav #updateBar button::before { content:"↻"; font-size:17px; line-height:1; }
 }
 
 /* Poster hover: the poster grows a little and shows year, genre, rating and Play. */
