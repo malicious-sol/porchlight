@@ -233,7 +233,7 @@ function onAirLine(info, now) {
     info.append(el('div', { className: 'now' }, now.title),
       el('div', { className: 'when' }, `${clock(now.start)} – ${clock(now.stop)}`),
       bar((Date.now() - now.start) / (now.stop - now.start)));
-  } else info.append(el('div', { className: 'now dim' }, 'No info'));
+  }
 }
 
 async function livePage() {

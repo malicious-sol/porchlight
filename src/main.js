@@ -366,13 +366,14 @@ async function fetchGuide() {
   const live = items.filter(i => i.kind === 'live');
   const links = guideLinks();
   const failed = [];
-  let empty = null;
   for (const [label, url] of links) {
     try {
       const { body, via } = await downloadGuide(url);
-      const fresh = await lib.parseXmltv(body, live);
+      // Loose names too: a guide the provider did not make for this playlist (like a pasted one)
+      // rarely shares its channel ids.
+      const fresh = await lib.parseXmltv(body, live, Date.now(), { loose: true });
       const count = Object.keys(fresh).length;
-      if (!count) { empty = empty || fresh; failed.push(`${label} had no listings for your channels`); continue; }
+      if (!count) { failed.push(`${label} had no listings for your channels`); continue; }
       const also = failed.length || via ? ` (from ${label}${via}${failed.length ? '; ' + failed.join('; ') : ''})` : '';
       return { guide: fresh, note: `Guide: ${count.toLocaleString()} channels have listings${also}` };
     } catch (e) { failed.push(`${label}: ${reason(e)}`); }
@@ -394,12 +395,12 @@ async function fetchGuide() {
       `matched by channel name, so a few may be missing or wrong. ${own}.` };
   }
   const all = [...failed, ...publicFailed].map(f => f[0].toUpperCase() + f.slice(1));
-  return { guide: empty, note: `Guide could not be loaded. ${all.join('. ')}.` };
+  return { guide: null, note: `Guide could not be loaded. ${all.join('. ')}.` };
 }
 
 // A failed download keeps whatever guide we already had.
 function applyGuide(result) {
-  if (result.guide) { guide = result.guide; status.guideAt = Date.now(); }
+  if (result.guide && Object.keys(result.guide).length) { guide = result.guide; status.guideAt = Date.now(); }
   status.guideNote = result.note;
 }
 
@@ -701,6 +702,8 @@ else {
       if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
       // Saved before the guide link could be worked out from the playlist link: fetch it now.
       if (/^No guide link/.test(status.guideNote || '') && guideLink()) status.guideAt = 0;
+      // 1.2.3 and earlier counted a guide with no listings as up to date: fetch it again.
+      if (!guide || !Object.keys(guide).length) status.guideAt = 0;
       if (!status.guideAt) status.guideNote = '';
     }
     for (const [name, fn] of Object.entries(handlers)) {
