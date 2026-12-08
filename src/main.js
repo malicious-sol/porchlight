@@ -11,7 +11,6 @@ const { MetaStore } = require('./meta');
 const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is cached to disk
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
 const GUIDE_MAX_AGE = 12 * 3600000;      // the guide keeps 36 hours, so refresh it well before it runs out
-const GUIDE_CHECK_EVERY = 30 * 60000;
 const UPDATE_CHECK_EVERY = 6 * 3600000;
 
 let win, ses;
@@ -322,11 +321,9 @@ async function refreshLibrary() {
   index(lib.buildLibrary(entries));
   playlistEpg = main.epg;
 
-  guide = {};
-  status.guideAt = 0;                    // if the guide fails now, the background check tries again soon
-  const fresh = await fetchGuide();
-  stillCurrent();
-  applyGuide(fresh);
+  // The guide waits until Live TV is opened. Listings already saved stay (channel ids are stable)
+  // but count as stale, so opening Live TV fetches fresh ones.
+  status.guideAt = 0;
   status = { ...status, loadedAt: Date.now(), notes };
   saveLibrary();
   lookUpAll();
@@ -345,24 +342,34 @@ function guideLinks() {
 }
 const guideLink = () => guideLinks().length > 0;
 
-// Tries each link until one gives listings for at least one channel.
+// Free guides for US and Canadian channels, used when the provider's own guide gives nothing.
+// They do not know the provider's channel ids, so channels are matched by name.
+const PUBLIC_GUIDES = [
+  ['the free US guide', 'https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz'],
+  ['the free Canada guide', 'https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz'],
+];
+
+async function downloadGuide(url) {
+  try { return { body: (await request(url, 300000)).body, via: '' }; }
+  catch (e) {
+    // This PC could not find the guide's server: look it up on public DNS instead.
+    if (!/ERR_NAME_NOT_RESOLVED/.test(e.message)) throw e;
+    const host = unresolvedHost;
+    const body = await downloadPublicDns(url).catch(e2 => { throw new Error(`${e.message}; public DNS: ${reason(e2)}`); });
+    return { body, via: host ? `, found ${host} through public DNS` : ', found through public DNS' };
+  }
+}
+
+// Tries each of the provider's guide links until one gives listings for at least one channel,
+// then falls back to the free guides.
 async function fetchGuide() {
-  const links = guideLinks();
-  if (!links.length) return { guide: null, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
   const live = items.filter(i => i.kind === 'live');
+  const links = guideLinks();
   const failed = [];
   let empty = null;
   for (const [label, url] of links) {
     try {
-      let body, via = '';
-      try { body = (await request(url, 300000)).body; }
-      catch (e) {
-        // This PC could not find the guide's server: look it up on public DNS instead.
-        if (!/ERR_NAME_NOT_RESOLVED/.test(e.message)) throw e;
-        const host = unresolvedHost;
-        body = await downloadPublicDns(url).catch(e2 => { throw new Error(`${e.message}; public DNS: ${reason(e2)}`); });
-        via = host ? `, found ${host} through public DNS` : ', found through public DNS';
-      }
+      const { body, via } = await downloadGuide(url);
       const fresh = await lib.parseXmltv(body, live);
       const count = Object.keys(fresh).length;
       if (!count) { empty = empty || fresh; failed.push(`${label} had no listings for your channels`); continue; }
@@ -370,7 +377,24 @@ async function fetchGuide() {
       return { guide: fresh, note: `Guide: ${count.toLocaleString()} channels have listings${also}` };
     } catch (e) { failed.push(`${label}: ${reason(e)}`); }
   }
-  return { guide: empty, note: `Guide could not be loaded. ${failed.map(f => f[0].toUpperCase() + f.slice(1)).join('. ')}.` };
+
+  const merged = {}, claimed = new Set(), used = [], publicFailed = [];
+  for (const [label, url] of PUBLIC_GUIDES) {
+    try {
+      const { body } = await downloadGuide(url);
+      const fresh = await lib.parseXmltv(body, live, Date.now(), { loose: true, claimed });
+      if (Object.keys(fresh).length) { Object.assign(merged, fresh); used.push(label); }
+      else publicFailed.push(`${label} had no listings for your channels`);
+    } catch (e) { publicFailed.push(`${label}: ${reason(e)}`); }
+  }
+  const count = Object.keys(merged).length;
+  const own = links.length ? "Your provider's own guide could not be loaded" : 'You have not added a guide link';
+  if (count) {
+    return { guide: merged, note: `Guide: ${count.toLocaleString()} channels have listings from ${used.join(' and ')}, ` +
+      `matched by channel name, so a few may be missing or wrong. ${own}.` };
+  }
+  const all = [...failed, ...publicFailed].map(f => f[0].toUpperCase() + f.slice(1));
+  return { guide: empty, note: `Guide could not be loaded. ${all.join('. ')}.` };
 }
 
 // A failed download keeps whatever guide we already had.
@@ -379,19 +403,26 @@ function applyGuide(result) {
   status.guideNote = result.note;
 }
 
-// Runs in the background at start-up and every half hour. Libraries saved by 1.0.2 did not keep
-// the playlist's own guide link, so those get one full refresh instead.
+// The guide is only fetched while Live TV is open (when it opens, then every half hour while it
+// stays open), at most every 12 hours, so people who never watch live TV never download it.
+// Libraries saved by 1.0.2 did not keep the playlist's own guide link, so those get one full
+// library refresh first. Returns true while a download is running.
 function refreshGuideIfStale() {
-  if (!config || !items.length || refreshing || guideJob) return;
-  if (Date.now() - (status.guideAt || 0) < GUIDE_MAX_AGE) return;
+  if (guideJob) return true;
+  if (!config || !items.length || refreshing) return false;
+  if (Date.now() - (status.guideAt || 0) < GUIDE_MAX_AGE) return false;
   const gen = generation;
   guideJob = (async () => {
-    if (playlistEpg === undefined && !guideLink()) return refresh();
+    if (playlistEpg === undefined && !guideLink()) await refresh();
     const result = await fetchGuide();
     if (gen !== generation) return;
     applyGuide(result);
     saveLibrary();
-  })().catch(() => { /* noted in status; tried again at the next check */ }).finally(() => { guideJob = null; });
+  })().catch(() => { /* noted in status; tried again the next time Live TV is opened */ }).finally(() => {
+    guideJob = null;
+    if (win && !win.isDestroyed()) win.webContents.send('guide');
+  });
+  return true;
 }
 
 function summary() {
@@ -399,7 +430,7 @@ function summary() {
     configured: !!config,
     canRemember: canEncrypt(),
     loadedAt: status.loadedAt,
-    guideAt: guideLink() ? status.guideAt : 0,
+    guideAt: status.guideAt,
     notes: [...status.notes, status.guideNote].filter(Boolean),
     counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size },
     pictures: {
@@ -558,6 +589,13 @@ const handlers = {
     meta.want(ids.map(lookup).filter(i => i && i.kind !== 'live').map(i => [metaKind(i), metaName(i)]), true);
   },
   guide: id => (guide[id] || []).filter(p => p.stop > Date.now()).slice(0, 12),
+  // Live TV is open: fetch the guide if it is missing or old. true while it downloads.
+  wantGuide: () => refreshGuideIfStale(),
+  // What is on now for channels already on screen, after the guide arrives.
+  onAir(ids) {
+    const now = Date.now();
+    return Object.fromEntries((ids || []).map(id => [id, (guide[id] || []).find(p => p.start <= now && p.stop > now) || null]));
+  },
   favourite(id) {
     const at = user.favourites.indexOf(id);
     if (at >= 0) user.favourites.splice(at, 1); else user.favourites.unshift(id);
@@ -601,6 +639,7 @@ const handlers = {
     return true;
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
+  isFullscreen: () => win.isFullScreen(),
   openLink(which) { if (LINKS[which]) shell.openExternal(LINKS[which]); },
   updateStatus: () => update,
   checkForUpdates,
@@ -621,6 +660,10 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
+  // The player hides its bar while the window is full screen.
+  for (const [event, on] of [['enter-full-screen', true], ['leave-full-screen', false]]) {
+    win.on(event, () => win.webContents.send('fullscreen', on));
+  }
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
 }
 
@@ -658,6 +701,7 @@ else {
       if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
       // Saved before the guide link could be worked out from the playlist link: fetch it now.
       if (/^No guide link/.test(status.guideNote || '') && guideLink()) status.guideAt = 0;
+      if (!status.guideAt) status.guideNote = '';
     }
     for (const [name, fn] of Object.entries(handlers)) {
       ipcMain.handle(name, async (_e, arg) => {
@@ -668,8 +712,6 @@ else {
     startMeta();
     createWindow();
     startUpdates();
-    setTimeout(refreshGuideIfStale, 5000);
-    setInterval(refreshGuideIfStale, GUIDE_CHECK_EVERY);
   });
   app.on('window-all-closed', () => app.quit());
 }

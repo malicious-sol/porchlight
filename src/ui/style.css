@@ -86,6 +86,11 @@ progress::-webkit-progress-value { background:var(--accent); }
 #player header { display:flex; gap:10px; align-items:center; padding:10px 14px; background:var(--panel); }
 #playing { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #video { flex:1; min-height:0; width:100%; background:#000; }
+/* Full screen: the bar floats over the picture and only shows while the mouse moves. */
+#player.full header { position:absolute; top:0; left:0; right:0; z-index:1; background:linear-gradient(#000c, #0000); padding-bottom:28px;
+  opacity:0; pointer-events:none; transition:opacity .25s; }
+#player.full.awake header { opacity:1; pointer-events:auto; }
+#player.full:not(.awake) { cursor:none; }
 #playerNote { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); max-width:440px; text-align:center; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px; }
 #playerNote .actions { display:flex; gap:10px; justify-content:center; margin-top:14px; }
 #toast { position:fixed; z-index:20; bottom:22px; left:50%; transform:translateX(-50%); background:var(--raise); border:1px solid var(--accent); border-radius:10px; padding:11px 18px; max-width:80vw; }

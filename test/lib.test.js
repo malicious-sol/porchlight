@@ -188,6 +188,80 @@ describe('parseXmltv', () => {
   });
 });
 
+describe('looseKeys', () => {
+  const shared = (a, b) => lib.looseKeys(a).some(k => lib.looseKeys(b).includes(k));
+
+  test('a provider name and a free guide id meet', () => {
+    assert.ok(shared('US| A&E HD', 'A and E HD East us2'));
+    assert.ok(shared('Animal Planet ᴴᴰ', 'Animal Planet HD us2'));
+    assert.ok(shared('HBO', 'HBO East us2'));
+  });
+
+  test('keeps channels apart that only look alike', () => {
+    assert.ok(!shared('AMC+', 'AMC HD us2'));
+    assert.ok(!shared('AMC', 'AMC+ us2'));
+    assert.ok(!shared('HBO West', 'HBO East us2'));
+    assert.ok(!shared('HBO', 'HBO Pacific us2'));
+    assert.ok(!shared('HBO 2', 'HBO East us2'));
+    assert.deepEqual(lib.looseKeys('Animal Planet (Pacific)'), ['animalplanetwest']);
+  });
+
+  test('names with nothing left give no keys', () => {
+    assert.deepEqual(lib.looseKeys('HD'), []);
+    assert.deepEqual(lib.looseKeys(''), []);
+  });
+});
+
+describe('abroad', () => {
+  test('spots channels from other countries by name or category', () => {
+    assert.equal(lib.abroad({ name: 'Discovery', group: 'UK| Documentary' }), true);
+    assert.equal(lib.abroad({ name: 'IN: Star Plus', group: 'Asia' }), true);
+    assert.equal(lib.abroad({ name: 'A&E', group: 'USA| Entertainment' }), false);
+    assert.equal(lib.abroad({ name: 'TVA Montreal', group: 'Canada French' }), false);
+  });
+});
+
+describe('parseXmltv with free guides', () => {
+  const now = Date.UTC(2026, 11, 7, 19, 30);
+  const show = (ch, title) => `<programme start="20261207190000 +0000" stop="20261207200000 +0000" channel="${ch}"><title>${title}</title></programme>`;
+  const guideXml = (chans, progs) => `<?xml version="1.0"?><tv>${chans.map(([id, name]) =>
+    `<channel id="${id}">${name ? `<display-name>${name}</display-name>` : ''}</channel>`).join('')}${progs.join('')}</tv>`;
+  const us = guideXml(
+    [['A.and.E.HD.East.us2', 'A&amp;E HD East'], ['AMC.HD.us2'], ['AMC+.us2'], ['HBO.East.us2'], ['HBO.Pacific.us2'], ['Discovery.HD.us2']],
+    [show('A.and.E.HD.East.us2', 'Storage Wars'), show('AMC.HD.us2', 'Mad Men'), show('AMC+.us2', 'Plus Only'),
+      show('HBO.East.us2', 'East Film'), show('HBO.Pacific.us2', 'West Film'), show('Discovery.HD.us2', 'US Discovery')]);
+  const ca = guideXml([['CBC.Toronto.ca2'], ['A.and.E.ca2']], [show('CBC.Toronto.ca2', 'The National'), show('A.and.E.ca2', 'Canadian A&amp;E')]);
+  const channels = [
+    { id: 'ae', name: 'US| A&E HD', group: 'USA| Entertainment' },
+    { id: 'amc', name: 'AMC', group: 'USA' },
+    { id: 'amcp', name: 'AMC+', group: 'USA' },
+    { id: 'hbo', name: 'HBO', group: 'USA' },
+    { id: 'hbow', name: 'HBO West', group: 'USA' },
+    { id: 'ukd', name: 'Discovery', group: 'UK| Documentary' },
+    { id: 'cbc', name: 'CBC Toronto HD', group: 'Canada' },
+  ];
+  const titles = guide => Object.fromEntries(Object.entries(guide).map(([id, list]) => [id, list.map(p => p.title)]));
+
+  test('matches by loose name, guide by guide, without overwriting', async () => {
+    const claimed = new Set();
+    const first = await lib.parseXmltv(webStream(zlib.gzipSync(us)), channels, now, { loose: true, claimed });
+    assert.deepEqual(titles(first), { ae: ['Storage Wars'], amc: ['Mad Men'], amcp: ['Plus Only'], hbo: ['East Film'], hbow: ['West Film'] });
+    const second = await lib.parseXmltv(webStream(ca), channels, now, { loose: true, claimed });
+    assert.deepEqual(titles(second), { cbc: ['The National'] });
+    assert.deepEqual([...claimed].sort(), ['ae', 'amc', 'amcp', 'cbc', 'hbo', 'hbow']);
+  });
+
+  test('without loose, only exact names match', async () => {
+    assert.deepEqual(titles(await lib.parseXmltv(webStream(us), channels, now)), {});
+  });
+
+  test("a channel's own tvg-id beats a name match listed earlier", async () => {
+    const xml = guideXml([['f4', 'Film Four'], ['ff.id', 'Something else']], [show('f4', 'By name'), show('ff.id', 'By id')]);
+    const guide = await lib.parseXmltv(webStream(xml), [{ id: 'x', name: 'Film Four', tvgId: 'FF.id' }], now);
+    assert.deepEqual(titles(guide), { x: ['By id'] });
+  });
+});
+
 describe('yearOf', () => {
   test('takes the last year in the name', () => {
     assert.equal(lib.yearOf('Blade Runner 2049 (2017)'), 2017);

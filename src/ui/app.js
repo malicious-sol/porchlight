@@ -224,10 +224,22 @@ async function gridPage(kind, title) {
   screen(header, el('div', { className: 'browse' }, groupColumn, grid));
 }
 
-let selectedChannel = null;
+let selectedChannel = null, liveView = null;
+
+// What is on now, under a channel's name.
+function onAirLine(info, now) {
+  info.querySelectorAll('.now, .when, progress').forEach(n => n.remove());
+  if (now) {
+    info.append(el('div', { className: 'now' }, now.title),
+      el('div', { className: 'when' }, `${clock(now.start)} – ${clock(now.stop)}`),
+      bar((Date.now() - now.start) / (now.stop - now.start)));
+  } else info.append(el('div', { className: 'now dim' }, 'No info'));
+}
+
 async function livePage() {
   const channels = el('div', { className: 'channels' });
   const guide = el('div', { className: 'guide' }, el('p', { className: 'dim' }, 'Choose a channel to see what is on. Double-click to watch.'));
+  const loadingNote = el('p', { className: 'dim small' }, 'Loading the TV guide…');
 
   async function select(item, tile) {
     selectedChannel = item.id;
@@ -244,12 +256,8 @@ async function livePage() {
 
   const tile = item => {
     const info = el('div', { className: 'info' }, el('div', { className: 'name' }, item.name));
-    if (item.now) {
-      info.append(el('div', { className: 'now' }, item.now.title),
-        el('div', { className: 'when' }, `${clock(item.now.start)} – ${clock(item.now.stop)}`),
-        bar((Date.now() - item.now.start) / (item.now.stop - item.now.start)));
-    } else info.append(el('div', { className: 'now dim' }, 'No info'));
-    const node = el('div', { className: 'channel', tabIndex: 0,
+    onAirLine(info, item.now);
+    const node = el('div', { className: 'channel', tabIndex: 0, 'data-id': item.id,
       onclick: () => select(item, node), ondblclick: () => play(item.id),
       onkeydown: e => { if (e.key === 'Enter') { if (selectedChannel === item.id) play(item.id); else select(item, node); } } },
       art(item, 'logo'), info, star(item));
@@ -257,7 +265,23 @@ async function livePage() {
   };
   const { header, groupColumn } = await browser('live', 'Live TV', channels, tile);
   screen(header, el('div', { className: 'live' }, groupColumn, channels, guide));
+  liveView = { channels, select, loadingNote };
+  // The guide is only downloaded while Live TV is open.
+  if (await api.wantGuide()) guide.append(loadingNote);
 }
+
+// The guide arrived (or failed): fill in the channels on screen and the open channel's listings.
+api.onGuide(async () => {
+  if (page !== 'live' || !liveView || !document.contains(liveView.channels)) return;
+  liveView.loadingNote.remove();
+  const nodes = [...liveView.channels.querySelectorAll('.channel[data-id]')];
+  const onAir = await api.onAir(nodes.map(n => n.dataset.id));
+  for (const node of nodes) onAirLine(node.querySelector('.info'), onAir[node.dataset.id]);
+  const open = nodes.find(n => n.dataset.id === selectedChannel);
+  if (open) liveView.select({ id: selectedChannel, name: open.querySelector('.name').textContent }, open);
+});
+// Live TV left open: keep its guide fresh (main only downloads it when it is 12 hours old).
+setInterval(() => { if (page === 'live') api.wantGuide(); }, 30 * 60000);
 
 async function detailsPage(id) {
   const d = await api.details(id);
@@ -369,7 +393,7 @@ async function settingsPage() {
   }
   const loading = 'Loading. A large library can take a few minutes.';
   const save = el('button', { className: 'primary', type: 'submit' }, s.hasUrl ? 'Save and reload' : 'Load my playlist');
-  const reload = el('button', { type: 'button', onclick: () => busy(loading, async () => { await api.refresh(); await settingsPage(); }) }, 'Refresh library and guide');
+  const reload = el('button', { type: 'button', onclick: () => busy(loading, async () => { await api.refresh(); await settingsPage(); }) }, 'Refresh library');
   const forget = el('button', { type: 'button', onclick: () => {
     if (forget.dataset.armed) return busy('Removing…', async () => { await api.forget(); await settingsPage(); });
     forget.dataset.armed = '1';
@@ -385,7 +409,7 @@ async function settingsPage() {
     });
   } },
     field('M3U link', url, summary.canRemember ? 'Stored encrypted on this PC, and only used to reach your provider.' : 'This PC cannot encrypt it, so it will not be saved.'),
-    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically.'),
+    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically. If your provider has no working guide, Porchlight uses free US and Canada guides and matches channels by name.'),
     field('Extra playlists', extra),
     field('User agent', agent),
     el('div', { className: 'actions' }, buttons));
@@ -423,7 +447,8 @@ async function settingsPage() {
       el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
       el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
-      summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes by itself every 12 hours.`) : null) : null)));
+      summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes when you open Live TV, at most every 12 hours.`)
+        : el('p', { className: 'dim' }, 'The TV guide loads when you open Live TV.')) : null)));
   showUpdate(await api.updateStatus());
 }
 
@@ -614,10 +639,28 @@ window.addEventListener('beforeunload', () => { saveProgress(); });
 $('#back').onclick = closePlayer;
 $('#next').onclick = () => playing && play(playing.nextId);
 $('#full').onclick = () => api.fullscreen();
+
+// In full screen the bar hides after a few seconds without mouse movement, even with the pointer
+// resting on it (it is usually still on the Full screen button), and comes back when it moves.
+let awakeTimer;
+function wake() {
+  $('#player').classList.add('awake');
+  clearTimeout(awakeTimer);
+  awakeTimer = setTimeout(() => $('#player').classList.remove('awake'), 2500);
+}
+function setFull(on) {
+  $('#player').classList.toggle('full', on);
+  $('#full').textContent = on ? 'Exit full screen' : 'Full screen';
+  if (on) wake();
+}
+api.onFullscreen(setFull);
+api.isFullscreen().then(setFull);
+$('#player').addEventListener('mousemove', wake);
+$('#player').addEventListener('mousedown', wake);
 $('#vlc').onclick = openInVlc;
 document.addEventListener('keydown', e => {
   if ($('#player').hidden) return;
-  if (e.key === 'Escape') closePlayer();
+  if (e.key === 'Escape') { if ($('#player').classList.contains('full')) api.fullscreen(false); else closePlayer(); }
   else if (e.key === 'f') api.fullscreen();
   else if (e.key === ' ' && e.target !== video) { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 10;
