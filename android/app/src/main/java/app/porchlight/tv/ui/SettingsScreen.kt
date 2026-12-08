@@ -191,7 +191,7 @@ fun SettingsScreen(graph: Graph, welcome: Boolean) {
                 }
                 item {
                     Spacer(Modifier.height(10.dp))
-                    PillButton(if (armed) "Press again to remove login, My List and history" else "Forget my login", {
+                    PillButton(if (armed) "Press again to remove login, favourites and history" else "Forget my login", {
                         if (!armed) armed = true
                         else scope.launch { graph.forget(); armed = false }
                     })

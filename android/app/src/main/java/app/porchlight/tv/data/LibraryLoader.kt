@@ -192,7 +192,7 @@ class LibraryLoader(private val store: Db, private val http: Http, private val r
         store.put("loadedAt", System.currentTimeMillis().toString())
         store.put("notes", notes.joinToString("\n"))
         repo.bump()
-        return repo.summary()
+        return repo.summaryNow()
     }
 
     private fun bind(st: SQLiteStatement, e: Entry, id: String, showId: String, ord: Int) {

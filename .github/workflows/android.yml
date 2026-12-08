@@ -67,6 +67,52 @@ jobs:
           path: android/out/
           retention-days: 14
 
+  # Pull requests: install a debug build in an Android TV emulator, point it at a made-up provider
+  # and TMDB (android/e2e), walk through every screen with the remote and keep the screenshots.
+  e2e:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tools for the test clips
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Debug build pointed at the fake TMDB
+        run: >-
+          ./gradlew :app:assembleDebug --no-daemon --console=plain
+          -Pporchlight.tmdbApi=http://10.0.2.2:8765/tmdb/3
+          -Pporchlight.tmdbImages=http://10.0.2.2:8765/tmdb/img/
+      - name: Walk through the app in an Android TV emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          working-directory: android
+          script: ./e2e/run.sh e2e/out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: TV-screenshots
+          path: android/e2e/out/
+          retention-days: 7
+
   # main (or a manual run): publish to the "tv" release when versionCode went up. The release is
   # never marked latest, so the Windows app's updater keeps finding its own releases.
   release:

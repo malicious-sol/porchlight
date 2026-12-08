@@ -37,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -167,9 +169,11 @@ fun Rail(current: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
     val width by animateDpAsState(if (open) 220.dp else 68.dp, label = "rail")
     val fade = if (open) Brush.horizontalGradient(0f to Pal.bg, 0.75f to Pal.bg.copy(alpha = 0.97f), 1f to Pal.bg.copy(alpha = 0.0f))
     else Brush.horizontalGradient(0f to Pal.bg.copy(alpha = 0.85f), 1f to Color.Transparent)
+    // Coming into the menu lands on the page you are on; after that it remembers where you were.
+    val requesters = remember { Tab.entries.associateWith { FocusRequester() } }
     Box(modifier.fillMaxHeight().width(width + if (open) 40.dp else 0.dp).background(fade).onFocusChanged { open = it.hasFocus }) {
         Column(
-            Modifier.fillMaxHeight().width(width).padding(vertical = 22.dp, horizontal = 12.dp).focusRestorer(),
+            Modifier.fillMaxHeight().width(width).padding(vertical = 22.dp, horizontal = 12.dp).focusRestorer(requesters.getValue(current)),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(Modifier.height(40.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -177,18 +181,18 @@ fun Rail(current: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
                 if (open) Text("Porchlight", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(16.dp))
-            for (tab in Tab.entries.filter { it != Tab.SETTINGS }) RailItem(tab, tab == current, open) { onSelect(tab) }
+            for (tab in Tab.entries.filter { it != Tab.SETTINGS }) RailItem(tab, tab == current, open, requesters.getValue(tab)) { onSelect(tab) }
             Spacer(Modifier.weight(1f))
-            RailItem(Tab.SETTINGS, current == Tab.SETTINGS, open) { onSelect(Tab.SETTINGS) }
+            RailItem(Tab.SETTINGS, current == Tab.SETTINGS, open, requesters.getValue(Tab.SETTINGS)) { onSelect(Tab.SETTINGS) }
         }
     }
 }
 
 @Composable
-private fun RailItem(tab: Tab, selected: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun RailItem(tab: Tab, selected: Boolean, open: Boolean, requester: FocusRequester, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(requester),
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(22.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,

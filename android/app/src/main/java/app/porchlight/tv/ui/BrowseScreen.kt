@@ -127,7 +127,7 @@ fun BrowseScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, kind:
     val toggle: (Card) -> Unit = { c ->
         scope.launch {
             val on = graph.repo.toggleFavourite(c.id)
-            Toast.makeText(context, if (on) "Added to My List" else "Removed from My List", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (on) "Added to favourites" else "Removed from favourites", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -168,7 +168,7 @@ fun BrowseScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, kind:
             }
             if (model.total == 0) {
                 Box(Modifier.fillMaxSize().padding(start = 12.dp, top = 20.dp)) {
-                    Dim(if (model.categories.getOrNull(model.selected)?.filter?.favourites == true) "Hold OK on anything to add it to My List." else "Nothing here yet.")
+                    Dim(if (model.categories.getOrNull(model.selected)?.filter?.favourites == true) "Hold OK on anything to add it to favourites." else "Nothing here yet.")
                 }
             }
             LazyVerticalGrid(

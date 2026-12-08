@@ -178,11 +178,11 @@ class Repo(private val store: Db) {
 
     private fun count(sql: String, args: List<String>) = db.rawQuery(sql, args.toTypedArray()).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
-    /** The category column for Live TV, Movies and Shows: everything, My List, genres, then the provider's groups. */
+    /** The category column for Live TV, Movies and Shows: everything, favourites, genres, then the provider's groups. */
     suspend fun categories(kind: CardKind): List<Category> = io {
         val out = ArrayList<Category>()
         out += Category("All", -1, Filter())
-        out += Category("My List", -1, Filter(favourites = true))
+        out += Category("Favourites", -1, Filter(favourites = true))
         if (kind != CardKind.LIVE) {
             val tmdbKind = if (kind == CardKind.SHOW) "tv" else "movie"
             val sql = if (kind == CardKind.SHOW) "SELECT m.genres FROM shows s JOIN meta m ON m.key = s.meta_key"
@@ -245,29 +245,44 @@ class Repo(private val store: Db) {
     suspend fun home(): Home = io {
         val cw = continueWatching()
         val rows = ArrayList<Pair<String, List<Card>>>()
-        rows += "My List" to favourites()
+        rows += "Favourites" to favourites()
         val trendingMovies = trending("movie", 24)
         val trendingShows = trending("tv", 24)
         rows += "Trending movies" to trendingMovies
         rows += "Trending shows" to trendingShows
-        rows += "Recently added movies" to movies("", "i.ord", 24)
         rows += "Newest movies" to movies("", "$movieYear DESC, i.ord", 24)
         rows += "Newest shows" to shows("", "$showYear DESC, s.ord", 24)
-        // A few genre rows; any that the library has nothing for are left out.
-        rows += "Comedy movies" to movies("AND m.genres LIKE ?", "$movieYear DESC, i.ord", 24, "%,35,%")
-        rows += "Reality TV" to shows("WHERE m.genres LIKE ?", "$showYear DESC, s.ord", 24, "%,10764,%")
-        rows += "Action movies" to movies("AND m.genres LIKE ?", "$movieYear DESC, i.ord", 24, "%,28,%")
-        rows += "Crime shows" to shows("WHERE m.genres LIKE ?", "$showYear DESC, s.ord", 24, "%,80,%")
-        rows += "Family movies" to movies("AND m.genres LIKE ?", "$movieYear DESC, i.ord", 24, "%,10751,%")
+        // Genre rows, the same as on the computer: the newest titles with a poster, movies and
+        // shows taking turns. TMDB numbers genres differently for movies and shows.
+        for ((title, movieGenres, showGenres) in homeGenres) {
+            fun like(ids: List<Int>) = ids.joinToString(" OR ", "(", ")") { "m.genres LIKE '%,$it,%'" }
+            val m = if (movieGenres.isEmpty()) emptyList() else
+                movies("AND ${like(movieGenres)} AND (i.logo != '' OR m.poster != '')", "$movieYear DESC, i.ord", 24)
+            val s = if (showGenres.isEmpty()) emptyList() else
+                shows("WHERE ${like(showGenres)} AND (s.logo != '' OR m.poster != '')", "$showYear DESC, s.ord", 24)
+            rows += title to takeTurns(m, s).take(24)
+        }
 
         // The big picture at the top: what you were watching, then this week's trending titles.
         val hero = ArrayList<Card>()
         val seen = HashSet<String>()
-        fun add(c: Card?) { if (c != null && c.backdrop.isNotEmpty() && hero.size < 6 && seen.add(c.showId.ifEmpty { c.id })) hero += c }
+        fun add(c: Card?) { if (c != null && c.backdrop.isNotEmpty() && hero.size < 5 && seen.add(c.showId.ifEmpty { c.id })) hero += c }
         for (c in cw.take(2)) add(heroFor(c))
-        val a = trendingMovies.iterator(); val b = trendingShows.iterator()
-        while (hero.size < 6 && (a.hasNext() || b.hasNext())) { if (a.hasNext()) add(a.next()); if (b.hasNext()) add(b.next()) }
+        for (c in takeTurns(trendingMovies, trendingShows)) add(c)
         Home(hero.map(::withLargeImages), rows.filter { it.second.isNotEmpty() }, cw)
+    }
+
+    private val homeGenres = listOf(
+        Triple("Comedy", listOf(35), listOf(35)),
+        Triple("Reality", emptyList(), listOf(10764)),
+        Triple("Crime", listOf(80), listOf(80)),
+        Triple("Action and adventure", listOf(28, 12), listOf(10759)),
+    )
+
+    private fun <T> takeTurns(a: List<T>, b: List<T>): List<T> {
+        val out = ArrayList<T>(a.size + b.size)
+        for (n in 0 until maxOf(a.size, b.size)) { if (n < a.size) out += a[n]; if (n < b.size) out += b[n] }
+        return out
     }
 
     private fun withLargeImages(c: Card) = c.copy(backdrop = c.backdrop.replace("/w780/", "/w1280/"))
@@ -394,9 +409,12 @@ class Repo(private val store: Db) {
     }
 
     // ---------- status ----------
-    suspend fun summary(): Summary = io {
+    suspend fun summary(): Summary = io { summaryNow() }
+
+    /** Blocking version, for callers already on a background thread. */
+    fun summaryNow(): Summary {
         fun n(sql: String) = db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-        Summary(
+        return Summary(
             live = n("SELECT COUNT(*) FROM items WHERE kind = 0"),
             movies = n("SELECT COUNT(*) FROM items WHERE kind = 1"),
             shows = n("SELECT COUNT(*) FROM shows"),

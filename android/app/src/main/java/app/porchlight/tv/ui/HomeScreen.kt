@@ -136,7 +136,7 @@ fun HomeScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, onExit:
                 Spacer(Modifier.height(8.dp))
                 val noKey = graph.configs.config.value?.tmdbKey.isNullOrEmpty()
                 Dim(
-                    if (data.rows.isEmpty() && data.continueWatching.isEmpty()) "Movies and episodes you start, and anything you add to My List, will show up here."
+                    if (data.rows.isEmpty() && data.continueWatching.isEmpty()) "Movies and episodes you start, and anything you add to favourites, will show up here."
                     else if (noKey) "Add a free TMDB key in Settings for posters, trending rows and the big picture up here."
                     else "Posters and details are still being looked up."
                 )
@@ -170,8 +170,8 @@ private fun Hero(graph: Graph, nav: Nav, items: List<Card>, focus: FocusRequeste
         Column(Modifier.padding(start = ContentStart, top = 54.dp).width(470.dp)) {
             Crossfade(targetState = item, animationSpec = tween(500), label = "text") { c ->
                 Column(Modifier.height(186.dp)) {
-                    if (c.kind == CardKind.EPISODE) Text("CONTINUE WATCHING", fontSize = 12.sp, color = Pal.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                    else Text(if (c.kind == CardKind.SHOW) "TRENDING SHOW" else "TRENDING MOVIE", fontSize = 12.sp, color = Pal.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                    val reason = if (c.kind == CardKind.EPISODE || c.progress > 0f) "CONTINUE WATCHING" else "TRENDING THIS WEEK"
+                    Text(reason, fontSize = 12.sp, color = Pal.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(c.title, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(8.dp))
