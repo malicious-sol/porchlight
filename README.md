@@ -41,10 +41,7 @@ certified by TMDB.
 
 Live TV listings come from the provider's XMLTV guide: the link pasted in Settings, the one the
 playlist names, or, for Apollo-style `/api/list/` links, the guide published beside the lists.
-If none of those gives listings, Porchlight falls back to the free US and Canada guides from
-[epgshare01](https://epgshare01.online/) and matches them to channels by name
-(`looseKeys` in `src/lib.js`). Channels whose name or category points at another country are
-skipped, so they do not get the wrong listings. The guide is only downloaded while Live TV is
+The guide is only downloaded while Live TV is
 open, at most every 12 hours.
 
 ## Layout

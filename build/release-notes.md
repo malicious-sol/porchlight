@@ -1,1 +1,1 @@
-- Live TV playback: the seek bar and changing times are hidden. A red LIVE label shows next to the title; after a pause it turns grey and reads GO LIVE, and clicking it jumps back to what is on now.
+- Live TV is channels only again: the free public TV guides are removed, because this provider's channel names don't reliably match what the streams play, so many listings were wrong. Listings from those guides are cleared. A guide link from your provider still works if it ever matches your channels.

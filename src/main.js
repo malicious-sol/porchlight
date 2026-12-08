@@ -342,13 +342,6 @@ function guideLinks() {
 }
 const guideLink = () => guideLinks().length > 0;
 
-// Free guides for US and Canadian channels, used when the provider's own guide gives nothing.
-// They do not know the provider's channel ids, so channels are matched by name.
-const PUBLIC_GUIDES = [
-  ['the free US guide', 'https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz'],
-  ['the free Canada guide', 'https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz'],
-];
-
 async function downloadGuide(url) {
   try { return { body: (await request(url, 300000)).body, via: '' }; }
   catch (e) {
@@ -360,8 +353,9 @@ async function downloadGuide(url) {
   }
 }
 
-// Tries each of the provider's guide links until one gives listings for at least one channel,
-// then falls back to the free guides.
+// Tries each of the provider's guide links until one gives listings for at least one channel.
+// (Free public guides matched by name were tried in 1.2.4-1.2.6 and removed: this provider's
+// stream names do not reliably say what the stream plays.)
 async function fetchGuide() {
   const live = items.filter(i => i.kind === 'live');
   const links = guideLinks();
@@ -369,9 +363,7 @@ async function fetchGuide() {
   for (const [label, url] of links) {
     try {
       const { body, via } = await downloadGuide(url);
-      // Loose names too: a guide the provider did not make for this playlist (like a pasted one)
-      // rarely shares its channel ids.
-      const fresh = await lib.parseXmltv(body, live, Date.now(), { loose: true });
+      const fresh = await lib.parseXmltv(body, live);
       const count = Object.keys(fresh).length;
       if (!count) { failed.push(`${label} had no listings for your channels`); continue; }
       const also = failed.length || via ? ` (from ${label}${via}${failed.length ? '; ' + failed.join('; ') : ''})` : '';
@@ -379,22 +371,8 @@ async function fetchGuide() {
     } catch (e) { failed.push(`${label}: ${reason(e)}`); }
   }
 
-  const merged = {}, claimed = new Set(), used = [], publicFailed = [];
-  for (const [label, url] of PUBLIC_GUIDES) {
-    try {
-      const { body } = await downloadGuide(url);
-      const fresh = await lib.parseXmltv(body, live, Date.now(), { loose: true, claimed });
-      if (Object.keys(fresh).length) { Object.assign(merged, fresh); used.push(label); }
-      else publicFailed.push(`${label} had no listings for your channels`);
-    } catch (e) { publicFailed.push(`${label}: ${reason(e)}`); }
-  }
-  const count = Object.keys(merged).length;
-  const own = links.length ? "Your provider's own guide could not be loaded" : 'You have not added a guide link';
-  if (count) {
-    return { guide: merged, note: `Guide: ${count.toLocaleString()} channels have listings from ${used.join(' and ')}, ` +
-      `matched by channel name, so a few may be missing or wrong. ${own}.` };
-  }
-  const all = [...failed, ...publicFailed].map(f => f[0].toUpperCase() + f.slice(1));
+  if (!links.length) return { guide: null, note: '' };
+  const all = failed.map(f => f[0].toUpperCase() + f.slice(1));
   return { guide: null, note: `Guide could not be loaded. ${all.join('. ')}.` };
 }
 
@@ -704,6 +682,8 @@ else {
       if (/^No guide link/.test(status.guideNote || '') && guideLink()) status.guideAt = 0;
       // 1.2.3 and earlier counted a guide with no listings as up to date: fetch it again.
       if (!guide || !Object.keys(guide).length) status.guideAt = 0;
+      // Listings from the free guides (1.2.4-1.2.6) were often wrong: drop them.
+      if (/free US guide|free Canada guide/.test(status.guideNote || '')) { guide = {}; status.guideAt = 0; }
       if (!status.guideAt) status.guideNote = '';
     }
     for (const [name, fn] of Object.entries(handlers)) {
