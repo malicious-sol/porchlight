@@ -592,7 +592,10 @@ async function play(id) {
   await saveProgress();
   playing = item;
   $('#player').hidden = false;
-  $('#playing').textContent = item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name;
+  $('#playing').replaceChildren(item.kind === 'live' ? el('span', { className: 'liveBadge' }, 'LIVE') : '',
+    item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name);
+  // Live streams have no fixed length: hide the seek bar and the time, which only count the buffer.
+  $('#player').classList.toggle('live', item.kind === 'live');
   $('#next').hidden = !item.nextId;
   begin(item);
 }
@@ -663,6 +666,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if ($('#player').classList.contains('full')) api.fullscreen(false); else closePlayer(); }
   else if (e.key === 'f') api.fullscreen();
   else if (e.key === ' ' && e.target !== video) { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
+  else if (playing && playing.kind === 'live') return;
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 10;
   else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 10;
 });
