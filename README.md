@@ -4,6 +4,9 @@ A personal Windows player for an M3U IPTV playlist: live TV with a guide, movies
 favourites, and resume where you left off. Built with Electron, with no UI framework and no
 bundler.
 
+There is also a version for Google TV and Fire TV in [`android/`](android/README.md), with its
+own install steps.
+
 ## Working on it
 
 You need Node.js 22.12 or newer.

@@ -1,0 +1,157 @@
+name: TV app
+
+# Porchlight for Google TV and Fire TV (android/). Pull requests build the APK to try out and run it
+# in an Android TV emulator against a fake provider. main publishes it to the "tv" release, where
+# installed copies find their updates.
+on:
+  pull_request:
+    paths: ['android/**', '.github/workflows/android.yml']
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.apk.outputs.signed }}
+      version: ${{ steps.apk.outputs.version }}
+      code: ${{ steps.apk.outputs.code }}
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Parser and matching tests
+        run: ./gradlew -p core test --no-daemon --console=plain
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.TV_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/porchlight.jks"
+            echo "PORCHLIGHT_KEYSTORE=$RUNNER_TEMP/porchlight.jks" >> "$GITHUB_ENV"
+          else
+            echo "No signing key here: this APK is signed with a throwaway debug key."
+          fi
+      - name: Build the APK
+        env:
+          PORCHLIGHT_KEYSTORE_PASSWORD: ${{ secrets.TV_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon --console=plain
+      - name: Name it
+        id: apk
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/Porchlight-TV.apk
+          version=$(sed -n 's/^ *versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          code=$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)
+          printf '{"versionCode":%s,"versionName":"%s"}\n' "$code" "$version" > out/tv-version.json
+          cat out/tv-version.json
+          ls -l out
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "signed=${PORCHLIGHT_KEYSTORE:+yes}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Porchlight-TV
+          path: android/out/
+          retention-days: 14
+
+  # Pull requests: install a debug build in an Android TV emulator, point it at a made-up provider
+  # and TMDB (android/e2e), walk through every screen with the remote and keep the screenshots.
+  e2e:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Debug build pointed at the fake TMDB
+        run: >-
+          ./gradlew :app:assembleDebug --no-daemon --console=plain
+          -Pporchlight.tmdbApi=http://10.0.2.2:8765/tmdb/3
+          -Pporchlight.tmdbImages=http://10.0.2.2:8765/tmdb/img/
+      - name: Walk through the app in an Android TV emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          working-directory: android
+          script: ./e2e/run.sh e2e/out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: TV-screenshots
+          path: android/e2e/out/
+          retention-days: 7
+
+  # main (or a manual run): publish to the "tv" release when versionCode went up. The release is
+  # never marked latest, so the Windows app's updater keeps finding its own releases.
+  release:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: tv-release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      CODE: ${{ needs.build.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: Porchlight-TV
+          path: out
+      - name: Publish
+        run: |
+          if [ "${{ needs.build.outputs.signed }}" != "yes" ]; then
+            echo "::error::The TV_KEYSTORE_B64 and TV_KEYSTORE_PASSWORD secrets are missing, so this APK could not update installed copies. Nothing published."
+            exit 1
+          fi
+          published=0
+          if gh release download tv -p tv-version.json -O "$RUNNER_TEMP/published.json" 2>/dev/null; then
+            published=$(node -p "require('$RUNNER_TEMP/published.json').versionCode")
+          fi
+          if [ "$CODE" -le "$published" ]; then
+            echo "versionCode $CODE is already published; nothing to do."
+            exit 0
+          fi
+          if ! gh release view tv > /dev/null 2>&1; then
+            gh release create tv --title "Porchlight for TV $VERSION" --notes-file android/release-notes.md --latest=false --target "$GITHUB_SHA"
+          else
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/tv" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          fi
+          # The APK first, so an app never sees a version number before its file is there.
+          gh release upload tv out/Porchlight-TV.apk --clobber
+          gh release upload tv out/tv-version.json --clobber
+          gh release edit tv --title "Porchlight for TV $VERSION" --notes-file android/release-notes.md
