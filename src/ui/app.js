@@ -428,7 +428,8 @@ async function detailsPage(id) {
     d.fav ? '★ In favourites' : '☆ Add to favourites');
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page detail' },
     el('button', { className: 'back', onclick: closeDetail }, '← Back'),
-    hero(d, [el('button', { className: 'primary', onclick: () => play(d.id) }, d.progress ? 'Resume' : 'Play'), fav], { poster: true }),
+    hero(d, [el('button', { className: 'primary', onclick: () => play(d.id) }, d.resumeAt ? 'Resume' : 'Play'),
+      d.resumeAt ? el('button', { onclick: () => play(d.id, { fromStart: true }) }, 'Start from beginning') : null, fav], { poster: true }),
     d.progress ? el('div', { className: 'resume' }, bar(d.progress)) : null)));
   if (!d.backdrop) wantDetails([d]);
 }
@@ -446,7 +447,9 @@ async function showPage(id, season) {
   const next = started || show.episodes[0];
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page detail' },
     el('button', { className: 'back', onclick: closeDetail }, '← Back'),
-    hero(show, [next ? el('button', { className: 'primary', onclick: () => play(next.id) }, started ? `Resume ${episodeCode(next)}` : 'Play') : null, fav], { poster: true }),
+    hero(show, [next ? el('button', { className: 'primary', onclick: () => play(next.id) }, started ? `Resume ${episodeCode(next)}` : 'Play') : null,
+      next && next.resumeAt ? el('button', { title: `Play ${episodeCode(next)} from the beginning`, onclick: () => play(next.id, { fromStart: true }) }, `Restart ${episodeCode(next)}`) : null,
+      fav], { poster: true }),
     el('div', { className: 'tabs' }, seasons.map(s => el('button', { className: s === active ? 'on' : '', onclick: () => showPage(id, s) }, `Season ${s}`))),
     show.episodes.filter(e => e.season === active).map(e => el('button', { className: 'episode', onclick: () => play(e.id) },
       el('b', {}, e.episode ? `E${e.episode}` : '▶'), el('span', {}, e.name),
@@ -591,18 +594,44 @@ async function settingsPage() {
 
 // ---------- player ----------
 const video = $('#video');
-const START_TIMEOUT = 15000;   // nothing playing by then: the channel is probably offline
-const STALL_TIMEOUT = 12000;   // stuck loading this long after it was playing: reconnect
-const MAX_RECONNECTS = 4;
+// Live channels and movies fail differently. A channel that sends nothing for a while is usually
+// gone. Movies and episodes play through the relay in main (relay.js), which keeps asking a busy
+// provider for up to 30 seconds after a seek, so they get more time before the player reconnects.
+const START_TIMEOUT = { live: 15000, vod: 40000 };   // nothing playing by then: offline or refused
+const STALL_TIMEOUT = { live: 12000, vod: 45000 };   // stuck loading this long after it was playing: reconnect
+const RECONNECT_WAIT = { live: [1, 2, 3, 4], vod: [5, 15] };   // seconds before each try
+const pace = item => (item.kind === 'live' ? 'live' : 'vod');
 let playing = null, engine = null, attempt = 0, lastSaved = 0;
-let session = null;            // { item, worked: the engine that played it, reconnects }
+let session = null;            // { item, worked: the engine that played it, reconnects, resumed }
 let watchdog = 0, healthy = 0;
+let reconnecting = '';         // the spinner's caption while reconnecting
+let providerBusy = '';         // the relay is waiting on the provider: why (e.g. "it answered 403")
+let lastBusy = '';             // the last reason the provider gave, for the message if we give up
 
 function note(text, ...buttons) {
   const box = $('#playerNote');
   box.replaceChildren(...(text ? [el('p', {}, text)] : []), ...(text && buttons.length ? [el('div', { className: 'actions' }, buttons)] : []));
   box.hidden = !text;
+  updateSpinner();
 }
+
+// The loading wheel: while starting, after a seek, while the stream catches up, and while
+// reconnecting. It fades in after a moment, so quick seeks do not flash it.
+function updateSpinner() {
+  const loading = !!session && $('#playerNote').hidden &&
+    (!!reconnecting || !session.worked || video.seeking || (!video.paused && video.readyState < 3));
+  $('#spinner').classList.toggle('on', loading);
+  const caption = reconnecting || (providerBusy ? 'Waiting for your provider…' : '');
+  $('#spinnerText').textContent = loading ? caption : '';
+}
+for (const e of ['loadstart', 'waiting', 'seeking', 'seeked', 'playing', 'pause', 'play', 'canplay', 'emptied', 'error']) {
+  video.addEventListener(e, updateSpinner);
+}
+api.onStream(state => {
+  providerBusy = state.waiting ? state.why : '';
+  if (state.waiting) lastBusy = state.why;
+  updateSpinner();
+});
 const tryAgain = () => el('button', { onclick: () => playing && begin(playing) }, 'Try again');
 const vlcButton = () => el('button', { onclick: openInVlc }, 'Open in VLC');
 
@@ -640,9 +669,16 @@ const hlsConfig = {
     xhr.addEventListener('progress', sniff);
   },
 };
+// HLS movies: also ask again when a part is turned away (hls.js gives up on 4xx answers by default),
+// since a busy provider often answers 403 for a moment after a seek.
+const vodRetry = { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 8000, shouldRetry: (cfg, n) => n < cfg.maxNumRetry };
+const vodFragments = { default: { maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 120000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: vodRetry } };
 
 function begin(item) {
-  session = { item, worked: null, reconnects: 0 };
+  session = { item, worked: null, reconnects: 0, resumed: false };
+  reconnecting = '';
+  lastBusy = '';
+  $('#startOver').hidden = true;
   note('');
   start(item, methods(item));
 }
@@ -665,8 +701,9 @@ function start(item, queue) {
     if (mine !== attempt) return;
     if (s.worked) return fail();
     stopEngine();
-    note('Nothing is coming through. The channel may be offline, or your provider may be busy.', tryAgain(), vlcButton());
-  }, START_TIMEOUT);
+    note(item.kind === 'live' ? 'Nothing is coming through. The channel may be offline, or your provider may be busy.'
+      : `Nothing is coming through. ${busyLine()}`, tryAgain(), vlcButton());
+  }, START_TIMEOUT[pace(item)]);
   video.onerror = fail;
   video.onended = () => { if (item.kind === 'live') fail(); };
   video.onloadedmetadata = () => { if (item.position > 5 && item.kind !== 'live') video.currentTime = item.position; };
@@ -675,18 +712,22 @@ function start(item, queue) {
     clearTimeout(watchdog);
     clearTimeout(healthy);
     s.worked = method;
+    reconnecting = '';
     note('');
     healthy = setTimeout(() => { s.reconnects = 0; }, 60000);
+    if (!s.resumed) { s.resumed = true; if (item.kind !== 'live' && item.position > 5) offerStartOver(item.position); }
   };
   video.onwaiting = () => {
     if (mine !== attempt || !s.worked) return;
     clearTimeout(watchdog);
     clearTimeout(healthy);
-    watchdog = setTimeout(fail, STALL_TIMEOUT);
+    watchdog = setTimeout(fail, STALL_TIMEOUT[pace(item)]);
   };
+  // Movies and episodes go through the relay, except HLS, whose parts are separate links.
+  const src = item.local && method !== 'hls' ? item.local : item.url;
   if (method === 'hls' && window.Hls && Hls.isSupported()) {
     let recovered = false;
-    engine = new Hls(hlsConfig);
+    engine = new Hls(item.kind === 'live' ? hlsConfig : { ...hlsConfig, fragLoadPolicy: vodFragments });
     engine.on(Hls.Events.ERROR, (_e, data) => {
       if (!data.fatal) return;
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; engine.recoverMediaError(); }
@@ -695,37 +736,66 @@ function start(item, queue) {
     engine.loadSource(item.url);
     engine.attachMedia(video);
   } else if (method === 'mpegts' && window.mpegts && mpegts.isSupported()) {
-    engine = mpegts.createPlayer({ type: 'mpegts', isLive: item.kind === 'live', url: item.url });
+    engine = mpegts.createPlayer({ type: 'mpegts', isLive: item.kind === 'live', url: src });
     engine.on(mpegts.Events.ERROR, fail);
     engine.attachMediaElement(video);
     engine.load();
   } else if (method === 'native') {
-    video.src = item.url;
+    video.src = src;
   } else return fail();
   video.play().catch(() => {});
 }
 
+function busyLine() {
+  return lastBusy && /answered/.test(lastBusy)
+    ? `Your provider keeps turning the connection away (${lastBusy}). Many allow one stream at a time, so check nothing else is playing on your account, or wait a minute.`
+    : 'Your connection or your provider may be having trouble.';
+}
+
+// Picks up where it stopped (movies) with the engine that worked, waiting longer each time so a
+// busy provider is not asked over and over.
 function reconnect(item) {
   const s = session;
   if (item.kind !== 'live' && video.currentTime > 5) item.position = video.currentTime;
   stopEngine();
-  if (s.reconnects >= MAX_RECONNECTS) {
-    return note('The stream keeps dropping. Your connection or your provider may be having trouble.', tryAgain(), vlcButton());
+  const waits = RECONNECT_WAIT[pace(item)];
+  if (s.reconnects >= waits.length) {
+    reconnecting = '';
+    return note(`The stream keeps dropping. ${busyLine()}`, tryAgain(), vlcButton());
   }
+  const wait = waits[s.reconnects] * 1000;
   s.reconnects++;
-  note(`Lost the stream. Reconnecting (${s.reconnects} of ${MAX_RECONNECTS})…`);
+  reconnecting = `Lost the connection. Reconnecting (${s.reconnects} of ${waits.length})…`;
+  updateSpinner();
   const mine = attempt;
-  setTimeout(() => { if (mine === attempt) start(item, [s.worked]); }, 1000 * s.reconnects);
+  setTimeout(() => { if (mine === attempt) start(item, [s.worked]); }, wait);
 }
+
+// After resuming, offer to start over for a few seconds.
+let startOverTimer = 0;
+function offerStartOver(position) {
+  const chip = $('#startOver');
+  chip.replaceChildren(el('span', {}, `Resumed at ${duration(position)}`),
+    el('button', { onclick: () => { if (session) session.item.position = 0; video.currentTime = 0; video.play(); chip.hidden = true; } }, 'Start from beginning'));
+  chip.hidden = false;
+  clearTimeout(startOverTimer);
+  startOverTimer = setTimeout(() => { chip.hidden = true; }, 12000);
+}
+const duration = sec => {
+  const t = Math.floor(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+};
 
 function saveProgress() {
   if (!playing || playing.kind === 'live' || !Number.isFinite(video.duration) || !video.currentTime) return Promise.resolve();
   return api.progress({ id: playing.id, position: video.currentTime, duration: video.duration });
 }
 
-async function play(id) {
+// fromStart: ignore where it was left off.
+async function play(id, { fromStart = false } = {}) {
   const item = await api.play(id);
   if (!item) return toast('That item is no longer in your playlist.');
+  if (fromStart) item.position = 0;
   await saveProgress();
   playing = item;
   $('#player').hidden = false;
@@ -743,7 +813,9 @@ async function closePlayer() {
   playing = null;
   session = null;
   stopEngine();
+  reconnecting = '';
   note('');
+  $('#startOver').hidden = true;
   $('#player').hidden = true;
   if (document.fullscreenElement) await document.exitFullscreen();
   await api.fullscreen(false);

@@ -19,4 +19,6 @@ contextBridge.exposeInMainWorld('api', {
   onGuide: fn => { ipcRenderer.on('guide', () => fn()); },
   // The window went in or out of full screen: true or false.
   onFullscreen: fn => { ipcRenderer.on('fullscreen', (_e, on) => fn(on)); },
+  // The movie relay is waiting on a busy provider: { waiting, why }.
+  onStream: fn => { ipcRenderer.on('stream', (_e, state) => fn(state)); },
 });
