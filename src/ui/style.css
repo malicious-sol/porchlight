@@ -104,6 +104,17 @@ progress::-webkit-progress-value { background:var(--accent); }
 #player.full:not(.awake) { cursor:none; }
 #playerNote { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); max-width:440px; text-align:center; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px; }
 #playerNote .actions { display:flex; gap:10px; justify-content:center; margin-top:14px; }
+/* Loading wheel over the picture. It fades in after a short delay so quick seeks don't flash it,
+   and lets clicks through to the player's controls. */
+#spinner { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); display:flex; flex-direction:column; align-items:center; gap:14px;
+  pointer-events:none; opacity:0; visibility:hidden; transition:opacity .2s, visibility 0s .2s; }
+#spinner.on { opacity:1; visibility:visible; transition:opacity .25s .4s, visibility 0s .4s; }
+#spinner .wheel { width:54px; height:54px; border-radius:50%; border:5px solid #f4efe640; border-top-color:var(--accent); background:#0006; box-shadow:0 0 0 6px #0006; animation:spin .9s linear infinite; }
+#spinner p:empty { display:none; }
+#spinner p { background:#000a; border-radius:8px; padding:6px 12px; text-shadow:0 1px 2px #000; }
+@keyframes spin { to { transform:rotate(360deg); } }
+#startOver { position:absolute; left:18px; bottom:74px; display:flex; align-items:center; gap:12px; background:#1d1a16e6; border:1px solid var(--line); border-radius:10px; padding:8px 8px 8px 14px; }
+#startOver button { background:var(--accent); border-color:var(--accent); color:#1c1405; font-weight:600; }
 #toast { position:fixed; z-index:20; bottom:22px; left:50%; transform:translateX(-50%); background:var(--raise); border:1px solid var(--accent); border-radius:10px; padding:11px 18px; max-width:80vw; }
 .small { font-size:12px; }
 ::-webkit-scrollbar { width:10px; height:10px; }

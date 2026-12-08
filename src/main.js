@@ -7,6 +7,7 @@ const dns = require('dns');
 const { execFile } = require('child_process');
 const lib = require('./lib');
 const { MetaStore } = require('./meta');
+const { createRelay } = require('./relay');
 
 const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is cached to disk
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
@@ -14,6 +15,7 @@ const GUIDE_MAX_AGE = 12 * 3600000;      // the guide keeps 36 hours, so refresh
 const UPDATE_CHECK_EVERY = 6 * 3600000;
 
 let win, ses;
+let relay = null;                        // local relay for movies and episodes, see relay.js
 let unresolvedHost = '';                 // host name only, never the full link
 let config = null;                       // { url, epgUrl, extra: [], userAgent, tmdbKey }
 let meta = null;                         // TMDB posters and details, see meta.js
@@ -451,6 +453,7 @@ function view(i) {
   }
   const p = user.progress[i.id];
   if (p && p.dur) v.progress = Math.min(1, p.pos / p.dur);
+  if (p && !p.done) v.resumeAt = Math.round(p.pos);   // where Resume starts; finished ones start over
   return v;
 }
 
@@ -675,7 +678,9 @@ const handlers = {
     if (!i) return null;
     const p = user.progress[id];
     const next = nextEpisode(i);
-    return { ...view(i), url: i.url, position: p && !p.done ? p.pos : 0, nextId: next ? next.id : null };
+    // Movies and episodes play through the local relay, which rides out a busy provider after a seek.
+    const local = relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
+    return { ...view(i), url: i.url, local, position: p && !p.done ? p.pos : 0, nextId: next ? next.id : null };
   },
   progress({ id, position, duration }) {
     const i = byId.get(id);
@@ -704,7 +709,10 @@ const handlers = {
     const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
     const exe = roots.map(r => path.join(r, 'VideoLAN', 'VLC', 'vlc.exe')).find(p => fs.existsSync(p));
     if (!exe) return false;
-    execFile(exe, ['--http-user-agent', config.userAgent || DEFAULT_UA, i.url], () => {});
+    // Movies and episodes start where you left off.
+    const p = user.progress[id];
+    const from = i.kind !== 'live' && p && !p.done && p.pos > 5 ? [`--start-time=${Math.floor(p.pos)}`] : [];
+    execFile(exe, ['--http-user-agent', config.userAgent || DEFAULT_UA, ...from, i.url], () => {});
     return true;
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
@@ -759,6 +767,13 @@ else {
     });
     config = loadSecret('config.bin');
     applyUserAgent();
+    const r = createRelay({
+      resolve: id => { const i = byId.get(id); return i && i.kind !== 'live' ? i.url : null; },
+      userAgent: () => config?.userAgent || DEFAULT_UA,
+      lookup: lookupWithFallback,
+      onState: state => { if (win && !win.isDestroyed()) win.webContents.send('stream', state); },
+    });
+    r.start().then(() => { relay = r; }, () => { /* no relay: movies play straight from the provider */ });
     try { user = { ...user, ...JSON.parse(fs.readFileSync(file('user.json'), 'utf8')) }; } catch { /* first run */ }
     const cached = config && loadSecret('library.bin');
     if (cached) {

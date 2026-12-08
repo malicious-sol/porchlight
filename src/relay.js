@@ -1,0 +1,165 @@
+// A small local relay between the built-in player and the provider, used for movies and episodes.
+//
+// Every seek makes the player open a new connection. Many providers allow one connection per
+// account and take a few seconds to notice a closed one, so they turn that new connection away
+// (often with 403), and the player gave up on the whole stream. The relay instead waits and asks
+// again for a while, and when a connection drops part way it carries on from the byte it reached.
+// The player only sees an answer that is slow to come, and shows its loading spinner meanwhile.
+//
+// Only links of the library's own movies and episodes are served, at an address with a random
+// secret, on 127.0.0.1 only.
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+
+// Answers that usually mean "busy" or "too many connections" rather than "no such film".
+const BUSY = new Set([401, 403, 408, 423, 425, 429, 456, 458, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524]);
+const DELAYS = [400, 800, 1500, 2500, 4000];   // then every 5 s until patience runs out
+
+function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience = 30000, idle = 20000, firstByte = 15000 }) {
+  const secret = crypto.randomBytes(16).toString('hex');
+  let port = 0;
+  const waiting = new Set();                     // requests waiting to ask the provider again
+  let why = '';
+  const report = () => onState({ waiting: waiting.size > 0, why: waiting.size ? why : '' });
+
+  // GET a link, following redirects. Calls back once with (error) or (null, response, request).
+  function get(url, headers, cb, hops = 5) {
+    let u;
+    try { u = new URL(url); } catch { return cb(new Error('bad link')); }
+    const client = u.protocol === 'https:' ? https : u.protocol === 'http:' ? http : null;
+    if (!client) return cb(new Error('unsupported link'));
+    let done = false;
+    const once = (...a) => { if (!done) { done = true; cb(...a); } };
+    const req = client.get(u, { headers, agent: false, ...(lookup ? { lookup } : {}) }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops > 0) {
+        res.resume();
+        req.destroy();
+        return get(new URL(res.headers.location, u).href, headers, once, hops - 1);
+      }
+      req.setTimeout(0);
+      once(null, res, req);
+    });
+    req.setTimeout(firstByte, () => req.destroy(new Error('timed out')));
+    req.on('error', e => once(e));
+  }
+
+  function handle(req, res) {
+    const parts = req.url.split('?')[0].split('/');   // '', secret, id, name
+    let url = null;
+    try { url = parts[1] === secret && req.method === 'GET' ? resolve(decodeURIComponent(parts[2] || '')) : null; } catch { /* bad id */ }
+    if (!url) { res.writeHead(404); return res.end(); }
+
+    const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+    const from = m ? +m[1] : 0, to = m && m[2] ? +m[2] : null;
+    let sent = 0, total = null, started = false, ranged = false, closed = false;
+    let current = null, timer = null, tries = 0, giveUpAt = 0;
+
+    const stopWaiting = () => { if (waiting.delete(res)) report(); };
+    const drop = () => { if (current) { current.destroy(); current = null; } };
+    res.on('close', () => { closed = true; clearTimeout(timer); stopWaiting(); drop(); });
+
+    // Something went wrong: ask again after a pause, or give up once patience runs out.
+    function retry(status, reason) {
+      if (closed) return;
+      drop();
+      clearTimeout(timer);
+      if (!giveUpAt) giveUpAt = Date.now() + patience;
+      // Part way through, carry on only where the provider understood the byte range.
+      const canResume = !started || (ranged && total !== null);
+      if (!canResume || Date.now() >= giveUpAt) {
+        stopWaiting();
+        if (!started) { res.writeHead(status || 502); res.end(); } else res.destroy();
+        return;
+      }
+      why = reason;
+      if (!waiting.has(res)) { waiting.add(res); report(); }
+      const delay = Math.min(tries < DELAYS.length ? DELAYS[tries] : 5000, Math.max(0, giveUpAt - Date.now()));
+      tries++;
+      // While the player is not reading (its buffer is full), wait for it before reconnecting.
+      timer = setTimeout(() => (res.writableNeedDrain ? res.once('drain', ask) : ask()), delay);
+    }
+
+    function ask() {
+      if (closed) return;
+      const at = from + sent;
+      const headers = { 'User-Agent': userAgent(), Accept: '*/*' };
+      if (m || sent) headers.Range = `bytes=${at}-${to === null ? '' : to}`;
+      get(url, headers, (err, up, request) => {
+        if (closed) { if (request) request.destroy(); return; }
+        if (err) return retry(0, 'no answer');
+        current = request;
+        const status = up.statusCode;
+        if (status !== 200 && status !== 206) {
+          up.resume();
+          if (BUSY.has(status)) return retry(status, `it answered ${status}`);
+          drop();
+          if (!started) { res.writeHead(status); res.end(); } else res.destroy();
+          return;
+        }
+        if (started) {
+          // Carrying on: the provider must send the bytes from where we stopped.
+          const cr = /^bytes (\d+)-/.exec(up.headers['content-range'] || '');
+          if (status !== 206 || !cr || +cr[1] !== at) { up.resume(); return retry(0, 'it would not carry on'); }
+        } else {
+          started = true;
+          ranged = status === 206;
+          const len = up.headers['content-length'] != null ? Number(up.headers['content-length']) : NaN;
+          total = Number.isFinite(len) ? len : null;
+          const out = { 'Content-Type': up.headers['content-type'] || 'application/octet-stream', 'Cache-Control': 'no-store' };
+          if (total !== null) out['Content-Length'] = total;
+          if (ranged && up.headers['content-range']) out['Content-Range'] = up.headers['content-range'];
+          if (ranged || /bytes/i.test(up.headers['accept-ranges'] || '')) out['Accept-Ranges'] = 'bytes';
+          res.writeHead(status, out);
+        }
+        giveUpAt = 0;
+        tries = 0;
+        stopWaiting();
+
+        // Silence while the player wants more means the connection is stuck: drop it and carry on.
+        let ended = false, stuck = null;
+        const watch = () => { clearTimeout(stuck); stuck = setTimeout(() => request.destroy(), idle); };
+        const lost = () => { clearTimeout(stuck); if (!ended && current === request) retry(0, 'the connection dropped'); };
+        watch();
+        up.on('data', chunk => {
+          if (closed) return;
+          sent += chunk.length;
+          watch();
+          if (!res.write(chunk)) {
+            clearTimeout(stuck);
+            up.pause();
+            res.once('drain', () => { if (current === request) { watch(); up.resume(); } });
+          }
+        });
+        up.on('end', () => {
+          ended = true;
+          clearTimeout(stuck);
+          if (closed || current !== request) return;
+          current = null;
+          if (total !== null && sent < total) { ended = false; return retry(0, 'the connection dropped'); }
+          res.end();
+        });
+        up.on('error', () => {});
+        up.on('close', lost);
+      });
+    }
+    ask();
+  }
+
+  const server = http.createServer(handle);
+  return {
+    start: () => new Promise((ok, fail) => {
+      server.once('error', fail);
+      server.listen(0, '127.0.0.1', () => { port = server.address().port; ok(); });
+    }),
+    // The address the player opens for an item. Keeps the link's file ending, which helps the player.
+    url(id, link) {
+      if (!port) return null;
+      const ending = (/\.([a-z0-9]{2,4})$/i.exec(String(link).split('?')[0]) || [])[1];
+      return `http://127.0.0.1:${port}/${secret}/${encodeURIComponent(id)}/video${ending ? '.' + ending.toLowerCase() : ''}`;
+    },
+    close: () => server.close(),
+  };
+}
+
+module.exports = { createRelay };

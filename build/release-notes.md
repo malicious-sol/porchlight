@@ -1,3 +1,6 @@
-- Sidebar: the icons no longer jump up or down when you collapse or expand it, and the Porchlight lamp now lines up with the icons in both sizes.
-- The Collapse button and the update notice moved to the bottom of the sidebar, with Settings kept just under the pages.
-- When the sidebar shows icons only, a ready update shows as a small restart button.
+- Skipping ahead in a movie or episode no longer drops the stream. Many providers allow one connection at a time and are slow to let go of the old one when you skip, so they turned the new one away and the player gave up. Porchlight now waits and asks again (for up to 30 seconds), and if the connection drops part way through a movie it carries on from the same spot without stopping.
+- A spinning wheel shows while a video starts, after you skip, while it catches up and while it reconnects. If your provider is turning the connection away it says "Waiting for your provider…".
+- If a movie still can't reconnect, the message now says when your provider was refusing the connection, and Porchlight waits longer between tries instead of asking four times in ten seconds.
+- New "Start from beginning" button next to Resume on a movie's page, and "Restart" for the episode you're on in a show. When a video resumes, a "Start from beginning" button also shows for a few seconds in the player.
+- On a movie's page, a movie you already finished now says Play instead of Resume.
+- Open in VLC now starts a movie or episode where you left off.
