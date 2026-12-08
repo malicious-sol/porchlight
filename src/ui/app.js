@@ -388,7 +388,7 @@ async function livePage() {
       el('button', { className: 'primary', onclick: () => play(item.id) }, 'Watch'),
       ...(listings.length ? listings.map(p => el('div', { className: 'programme' },
         el('time', {}, `${clock(p.start)} – ${clock(p.stop)}`), el('div', {}, p.title), el('div', { className: 'dim' }, p.desc)))
-        : [el('p', { className: 'dim' }, 'No listings for this channel.')]));
+        : []));
   }
 
   const tile = item => {
@@ -546,7 +546,7 @@ async function settingsPage() {
     });
   } },
     field('M3U link', url, summary.canRemember ? 'Stored encrypted on this PC, and only used to reach your provider.' : 'This PC cannot encrypt it, so it will not be saved.'),
-    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically. If your provider has no working guide, Porchlight uses free US and Canada guides and matches channels by name.'),
+    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically.'),
     field('Extra playlists', extra),
     field('User agent', agent),
     el('div', { className: 'actions' }, buttons));
@@ -585,7 +585,7 @@ async function settingsPage() {
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
       el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
       summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes when you open Live TV, at most every 12 hours.`)
-        : el('p', { className: 'dim' }, 'The TV guide loads when you open Live TV.')) : null)));
+        : null) : null)));
   showUpdate(await api.updateStatus());
 }
 
