@@ -114,4 +114,18 @@ grep -c "" "$OUT/requests.txt" | sed 's/^/   requests seen by the fake provider:
 for need in "/api/list/user/pass/m3u8/movies" "/tmdb/3/search/movie" "/movie/user/pass/" "/live/user/pass/"; do
   grep -q "$need" "$OUT/requests.txt" || { echo "The app never asked for $need"; failed=1; }
 done
+
+# This cloud's tools can read job logs but not artifacts, so the screenshots (shrunk) and the
+# app's own log lines are printed too. The artifact keeps the full-size pictures.
+say "Screenshots as text"
+for f in "$OUT"/*.png; do
+  n=$(basename "$f" .png)
+  small="$OUT/small-$n.jpg"
+  convert "$f" -resize 960x -quality 70 "$small" 2>/dev/null || magick "$f" -resize 960x -quality 70 "$small" 2>/dev/null || cp "$f" "$small"
+  base64 -w 0 "$small" | fold -w 6000 | sed "s/^/SHOT $n /"
+  echo
+done
+sed 's/^/REQ /' "$OUT/requests.txt"
+pid=$(adb shell pidof "$PKG" | tr -d '\r')
+[ -n "$pid" ] && grep " $pid " "$OUT/logcat.txt" | grep -v " V \| D " | tail -150 | sed 's/^/APP /'
 exit $failed
