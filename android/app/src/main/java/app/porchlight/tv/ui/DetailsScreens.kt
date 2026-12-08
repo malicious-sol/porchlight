@@ -101,7 +101,7 @@ fun MovieScreen(graph: Graph, nav: Nav, id: String) {
         Backdrop(card.backdrop, Modifier.fillMaxSize())
         Row(Modifier.padding(start = 64.dp, top = 56.dp, end = 64.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
             PosterArt(card)
-            Column(Modifier.width(500.dp)) {
+            Column(Modifier.width(560.dp)) {
                 TitleBlock(card, 7)
                 Spacer(Modifier.height(22.dp))
                 if (card.progress > 0f) {
@@ -116,7 +116,7 @@ fun MovieScreen(graph: Graph, nav: Nav, id: String) {
                             nav.push(Screen.Player(card.id))
                         }
                     }, icon = Icons.Filled.Replay)
-                    PillButton(if (fav) "In favourites" else "Add to favourites", {
+                    PillButton(if (fav) "In favourites" else "Favourite", {
                         scope.launch { graph.repo.toggleFavourite(card.id) }
                     }, icon = if (fav) Icons.Filled.Check else Icons.Filled.Add)
                 }
@@ -168,7 +168,7 @@ fun ShowScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, id: Str
                                 { r?.let { nav.push(Screen.Player(it.id)) } },
                                 Modifier.focusRequester(play), icon = Icons.Filled.PlayArrow, primary = true, enabled = r != null,
                             )
-                            PillButton(if (d.fav) "In favourites" else "Add to favourites", {
+                            PillButton(if (d.fav) "In favourites" else "Favourite", {
                                 scope.launch { graph.repo.toggleFavourite(d.show.id) }
                             }, icon = if (d.fav) Icons.Filled.Check else Icons.Filled.Add)
                         }

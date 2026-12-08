@@ -56,6 +56,12 @@ import androidx.tv.material3.Text
 import app.porchlight.tv.Graph
 import app.porchlight.tv.data.Card
 import app.porchlight.tv.data.CardKind
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 
 enum class Tab(val label: String, val icon: ImageVector) {
     SEARCH("Search", Icons.Filled.Search),
@@ -135,14 +141,14 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
     val nav = remember { Nav(holder) }
 
     if (config == null) {
-        Box(Modifier.fillMaxSize().background(Pal.bg)) { SettingsScreen(graph, welcome = true) }
+        Box(Modifier.fillMaxSize().background(Pal.bg).backGoesBack()) { SettingsScreen(graph, welcome = true) }
         return
     }
 
     BackHandler { if (!nav.back()) onExit() }
     val top = nav.top
     val key = nav.topKey
-    Box(Modifier.fillMaxSize().background(Pal.bg)) {
+    Box(Modifier.fillMaxSize().background(Pal.bg).backGoesBack()) {
         holder.SaveableStateProvider(key) {
             val memory = nav.memory(key)
             when (top) {
@@ -160,6 +166,23 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
             }
         }
         if (top is Screen.Top) Rail(top.tab, onSelect = { nav.go(it) }, modifier = Modifier.align(Alignment.CenterStart))
+    }
+}
+
+/**
+ * Compose spends a Back press on moving focus out of the focused group when the page doesn't
+ * take it first, so Back sometimes needed two presses. This sends every Back press straight to
+ * the page's back handlers instead.
+ */
+@Composable
+private fun Modifier.backGoesBack(): Modifier {
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return this
+    return onPreviewKeyEvent { e ->
+        if (e.key != Key.Back) false
+        else {
+            if (e.type == KeyEventType.KeyUp && !e.nativeKeyEvent.isCanceled) dispatcher.onBackPressed()
+            true
+        }
     }
 }
 
