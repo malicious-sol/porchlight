@@ -489,7 +489,7 @@ function updateLine(u) {
     error: `Could not check for updates: ${u.error}`,
   }[u.state] || '';
 }
-const restartButton = () => el('button', { className: 'primary', onclick: () => api.installUpdate() }, 'Restart and update');
+const restartButton = () => el('button', { className: 'primary', title: 'Restart and update', onclick: () => api.installUpdate() }, 'Restart and update');
 function showUpdate(u) {
   const bar = $('#updateBar');
   bar.hidden = u.state !== 'ready';

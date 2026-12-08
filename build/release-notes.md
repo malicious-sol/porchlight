@@ -1,7 +1,3 @@
-- New Home screen that fills big and maximized windows:
-  - The banner at the top grows with the window, uses the title's wide picture, and rotates through up to five titles (what you were watching, then this week's trending). Dots pick one, and it has Play or Resume next to Open show.
-  - Continue watching uses wide pictures with a progress bar, the episode name and the time left. Click one to keep playing.
-  - Posters grow on big screens, rows run to the edge of the window, and arrow buttons scroll them.
-  - New genre rows: Comedy, Reality, Crime, and Action and adventure.
-  - Rest the pointer on a poster to see its year, genre, rating and a Play button.
-- Sidebar icons, and a Collapse button that shrinks the sidebar to icons only. Narrow windows get the icons by themselves.
+- Sidebar: the icons no longer jump up or down when you collapse or expand it, and the Porchlight lamp now lines up with the icons in both sizes.
+- The Collapse button and the update notice moved to the bottom of the sidebar, with Settings kept just under the pages.
+- When the sidebar shows icons only, a ready update shows as a small restart button.
