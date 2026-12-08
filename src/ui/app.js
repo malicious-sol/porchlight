@@ -24,6 +24,35 @@ window.addEventListener('unhandledrejection', e => toast(e.reason.message || Str
 
 const picture = (src, extra = {}) => el('img', { src, loading: 'lazy', alt: '', onerror: e => e.target.remove(), ...extra });
 
+// Line icons, drawn in the text colour. [path, filled]
+const ICONS = {
+  home: ['M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'],
+  live: ['M3 8h18v12H3zM8 3l4 5 4-5'],
+  movie: ['M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4'],
+  show: ['M3 5h18v11H3zM8 20h8M12 16v4'],
+  search: ['M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM20 20l-4.8-4.8'],
+  settings: ['M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h11M19 18h1M17 16v4'],
+  collapse: ['M11 17l-5-5 5-5M18 17l-5-5 5-5'],
+  expand: ['M13 17l5-5-5-5M6 17l5-5-5-5'],
+  left: ['M15 6l-6 6 6 6'],
+  right: ['M9 6l6 6-6 6'],
+  play: ['M7 4v16l13-8z', true],
+  star: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z'],
+  starOn: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z', true],
+};
+function icon(name) {
+  const SVG = 'http://www.w3.org/2000/svg';
+  const [d, filled] = ICONS[name];
+  const svg = document.createElementNS(SVG, 'svg');
+  const attrs = filled ? { fill: 'currentColor' }
+    : { fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true', ...attrs })) svg.setAttribute(k, v);
+  const path = document.createElementNS(SVG, 'path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
+
 function art(item, className) {
   const initials = item.name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
   const box = el('div', { className, 'data-id': item.id }, el('span', { className: 'initials' }, initials));
@@ -67,17 +96,67 @@ function open(item) {
   return play(item.id);
 }
 
-function card(item, { onRemove } = {}) {
+// Starts a show where you left off, else at its first episode (as its page does).
+async function playShow(id) {
+  const show = await api.show(id);
+  if (!show || !show.episodes.length) return;
+  const started = [...show.episodes].reverse().find(e => e.progress);
+  play((started || show.episodes[0]).id);
+}
+
+function card(item) {
   const poster = art(item, 'poster');
   if (item.progress) poster.append(el('div', { className: 'meter' }, bar(item.progress)));
   const title = item.kind === 'series' ? item.show : cleanName(item.name);
   const sub = item.kind === 'series' ? episodeCode(item) : item.kind === 'show' ? `${item.count} episode${item.count === 1 ? '' : 's'}` : item.kind === 'live' ? 'Live' : item.year || '';
+  // With the pointer on a movie or show: year, genre, rating and a Play button over the poster.
+  const peekFacts = [item.year, ...(item.genres || []).slice(0, 1), item.rating ? `★ ${item.rating}` : null].filter(Boolean).join(' · ');
+  const peek = (item.kind === 'movie' || item.kind === 'show') && el('div', { className: 'peek' },
+    el('button', { className: 'peekPlay', title: `Play ${title}`, 'aria-label': `Play ${title}`,
+      onclick: e => { e.stopPropagation(); if (item.kind === 'show') playShow(item.id); else play(item.id); } }, icon('play')),
+    peekFacts && el('div', { className: 'peekFacts' }, peekFacts));
   return el('div', { className: 'card' },
     el('button', { className: 'open', title: item.name, onclick: () => open(item) },
       poster, el('div', { className: 'title' }, title), el('div', { className: 'sub' }, sub)),
-    star(item),
-    onRemove && el('button', { className: 'remove', title: 'Remove from continue watching', onclick: onRemove }, '✕'));
+    peek, star(item));
 }
+
+const timeLeft = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m left` : `${Math.max(1, Math.round(s / 60))} min left`;
+
+// A Continue watching card: a wide picture with a progress bar, the episode and the time left.
+// Clicking it plays straight away.
+function wideCard(item) {
+  const title = cleanName(item.kind === 'series' ? item.show : item.name);
+  const code = item.kind === 'series' ? (item.season || item.episode ? episodeCode(item) : 'Episode') : 'Movie';
+  const pic = el('div', { className: 'still' });
+  if (item.still) pic.append(picture(item.still));
+  else pic.append(art(item, 'stillArt'));
+  pic.append(el('span', { className: 'playIcon' }, icon('play')));
+  if (item.progress) pic.append(el('div', { className: 'meter' }, bar(item.progress)));
+  return el('div', { className: 'card wide', 'data-episode': item.episodeKey || '', 'data-code': code },
+    el('button', { className: 'open', title: `Play ${item.name}`, onclick: () => play(item.id) }, pic,
+      el('div', { className: 'line' }, el('span', { className: 'title' }, title), item.left ? el('span', { className: 'left' }, timeLeft(item.left)) : null),
+      el('div', { className: 'sub ep' }, [code, item.episodeName].filter(Boolean).join(' · '))),
+    el('button', { className: 'remove', title: 'Remove from continue watching', onclick: async e => {
+      e.stopPropagation();
+      await api.dismiss(item.id);
+      homePage();
+    } }, '✕'));
+}
+
+// Episode names and stills arrive from TMDB after Home is drawn.
+api.onEpisodes(episodes => {
+  for (const [key, e] of Object.entries(episodes)) {
+    for (const c of document.querySelectorAll(`.card.wide[data-episode="${CSS.escape(key)}"]`)) {
+      if (e.still) {
+        const pic = c.querySelector('.still');
+        pic.querySelectorAll(':scope > img, .stillArt').forEach(n => n.remove());
+        pic.prepend(picture(e.still));
+      }
+      if (e.name) c.querySelector('.ep').textContent = `${c.dataset.code} · ${e.name}`;
+    }
+  }
+});
 
 let page = 'home';
 let current = () => {};
@@ -131,30 +210,88 @@ function hero(d, actions, { poster = false } = {}) {
       el('div', { className: 'actions' }, actions)));
 }
 
-// A titled row that scrolls sideways. Continue watching cards can be removed.
-const strip = (title, list, { remove } = {}) => list.length
-  ? el('section', { className: 'row' }, el('h2', {}, title), el('div', { className: 'strip' },
-      list.map(i => card(i, remove ? { onRemove: async e => { e.stopPropagation(); await api.dismiss(i.id); homePage(); } } : {}))))
-  : null;
+// A titled row that runs to the window's edge and scrolls sideways, with arrow buttons.
+function row(title, list, { wide = false } = {}) {
+  const strip = el('div', { className: 'strip' + (wide ? ' wide' : '') }, list.map(i => (wide ? wideCard(i) : card(i))));
+  const step = dir => strip.scrollBy({ left: dir * strip.clientWidth * 0.85, behavior: 'smooth' });
+  const back = el('button', { className: 'arrow', title: 'Back', 'aria-label': `${title}: back`, onclick: () => step(-1) }, icon('left'));
+  const more = el('button', { className: 'arrow', title: 'More', 'aria-label': `${title}: more`, onclick: () => step(1) }, icon('right'));
+  const arrows = el('div', { className: 'arrows' }, back, more);
+  const update = () => {
+    back.disabled = strip.scrollLeft < 4;
+    more.disabled = strip.scrollLeft + strip.clientWidth > strip.scrollWidth - 4;
+    arrows.hidden = back.disabled && more.disabled;
+  };
+  strip.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(strip);
+  return el('section', { className: 'row' }, el('div', { className: 'rowHead' }, el('h2', {}, title), arrows), strip);
+}
+
+function favButton(d) {
+  const b = el('button', { className: 'iconButton', onclick: async () => { d.fav = await api.favourite(d.id); paint(); } });
+  const paint = () => {
+    b.replaceChildren(icon(d.fav ? 'starOn' : 'star'));
+    b.title = d.fav ? 'In favourites (click to remove)' : 'Add to favourites';
+    b.classList.toggle('on', !!d.fav);
+  };
+  paint();
+  return b;
+}
+
+// The banner at the top of Home: up to five titles with wide pictures that cross-fade every
+// 8 seconds (not while the pointer is on it), with dots to pick one.
+let heroTimer = null;
+function homeHero(list) {
+  clearInterval(heroTimer);
+  if (!list.length) return null;
+  const pics = list.map(d => {
+    const img = picture(d.backdrop, { className: 'backdrop', loading: 'eager' });
+    // Sharper picture on big or high-resolution screens.
+    if (d.backdropLarge) Object.assign(img, { srcset: `${d.backdrop} 1280w, ${d.backdropLarge} 1920w`, sizes: '100vw' });
+    return img;
+  });
+  const text = el('div', { className: 'heroText' });
+  const dots = el('div', { className: 'dots' });
+  const box = el('div', { className: 'hero banner' }, pics, text, dots);
+  let at = 0;
+  function show(n) {
+    at = (n + list.length) % list.length;
+    const d = list[at], p = d.play;
+    pics.forEach((img, k) => img.classList.toggle('on', k === at));
+    [...dots.children].forEach((b, k) => b.classList.toggle('on', k === at));
+    const code = p.season || p.episode ? ` ${episodeCode(p)}` : '';
+    text.replaceChildren(
+      el('div', { className: 'reason' }, d.reason),
+      el('h1', {}, cleanName(d.name)),
+      el('div', { className: 'facts' }, facts(d)),
+      d.overview ? el('p', { className: 'overview' }, d.overview) : null,
+      el('div', { className: 'actions' },
+        el('button', { className: 'primary', onclick: () => play(p.id) }, icon('play'), `${p.resume ? 'Resume' : 'Play'}${code}`),
+        el('button', { onclick: () => open(d) }, d.kind === 'show' ? 'Open show' : 'Details'),
+        favButton(d)));
+  }
+  const restart = () => {
+    clearInterval(heroTimer);
+    if (list.length < 2) return;
+    heroTimer = setInterval(() => {
+      if (document.contains(box) && !box.matches(':hover') && $('#player').hidden) show(at + 1);
+    }, 8000);
+  };
+  if (list.length > 1) {
+    dots.append(...list.map((d, n) => el('button', { title: cleanName(d.name), 'aria-label': `Show ${cleanName(d.name)}`, onclick: () => { show(n); restart(); } })));
+  }
+  show(0);
+  restart();
+  return box;
+}
 
 async function homePage() {
   const h = await api.home();
-  const rows = [
-    strip('Continue watching', h.continueWatching, { remove: true }),
-    strip('Favourites', h.favourites),
-    strip('Trending movies', h.trendingMovies),
-    strip('Trending shows', h.trendingShows),
-    strip('Newest movies', h.newestMovies),
-    strip('Newest shows', h.newestShows),
-  ];
-  const top = h.hero ? hero(h.hero, [
-    el('button', { className: 'primary', onclick: () => open(h.hero) }, h.hero.kind === 'show' ? 'Open show' : 'Play'),
-    h.hero.kind === 'movie' ? el('button', { onclick: () => detailsPage(h.hero.id) }, 'Details') : null,
-  ]) : null;
-  const body = el('div', { className: 'page home' }, top || el('h1', {}, 'Home'), rows);
-  if (!rows.some(Boolean)) body.append(el('p', { className: 'dim' }, 'Movies and episodes you start, and anything you mark with ☆, will show up here.'));
+  const rows = h.rows.map(r => row(r.title, r.items, { wide: r.wide }));
+  const body = el('div', { className: 'page home' }, homeHero(h.featured) || el('h1', {}, 'Home'), rows);
+  if (!rows.length) body.append(el('p', { className: 'dim' }, 'Movies and episodes you start, and anything you mark with ☆, will show up here.'));
   screen(el('div', { className: 'scroll' }, body));
-  wantDetails(Object.values(h).filter(Array.isArray).flat());
+  wantDetails(h.rows.flatMap(r => r.items));
 }
 
 // Category column plus a lazily loaded list, shared by Live TV, Movies and Shows.
@@ -693,6 +830,23 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 10;
   else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 10;
 });
-document.querySelectorAll('#nav button').forEach(b => { b.onclick = () => go(b.dataset.page); });
+document.querySelectorAll('#nav button[data-page]').forEach(b => {
+  b.onclick = () => go(b.dataset.page);
+  b.prepend(icon(b.dataset.page));
+});
+
+// The sidebar can shrink to icons only (it does by itself in narrow windows).
+function setSidebar(icons) {
+  document.body.classList.toggle('icons', icons);
+  const t = $('#sidebarToggle');
+  t.replaceChildren(icon(icons ? 'expand' : 'collapse'), el('span', { className: 'label' }, 'Collapse'));
+  t.title = icons ? 'Show labels' : 'Icons only';
+}
+$('#sidebarToggle').onclick = () => {
+  const icons = !document.body.classList.contains('icons');
+  setSidebar(icons);
+  api.setPref({ key: 'sidebar', value: icons ? 'icons' : 'full' });
+};
+api.prefs().then(p => setSidebar(p.sidebar === 'icons'));
 go('home');
 api.updateStatus().then(showUpdate);

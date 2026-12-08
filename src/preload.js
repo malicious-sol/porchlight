@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('api', {
   }])),
   // Posters found in the background: { id: url }.
   onPosters: fn => { ipcRenderer.on('posters', (_e, posters) => fn(posters)); },
+  // Episode names and stills for Continue watching: { 'tmdbId:season:episode': { still, name } }.
+  onEpisodes: fn => { ipcRenderer.on('episodes', (_e, episodes) => fn(episodes)); },
   // Update progress: { state, version, next, percent, checkedAt, error }.
   onUpdate: fn => { ipcRenderer.on('update', (_e, u) => fn(u)); },
   // The guide finished downloading (or failed).

@@ -28,6 +28,7 @@ const LINKS = {
   'releases': 'https://github.com/malicious-sol/porchlight/releases',
 };
 let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, rebuilt with the library
+let genreRowsCache = null;               // Home's genre rows, rebuilt when the library or TMDB details change
 let items = [], byId = new Map(), shows = new Map(), guide = {};
 let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
 let playlistEpg;                         // guide link named by the playlist itself; undefined until known
@@ -54,6 +55,7 @@ const saveLibrary = () => saveSecret('library.bin', { items, guide, status, play
 function index(list) {
   items = list;
   sortedCache = new Map();
+  genreRowsCache = null;
   byId = new Map(items.map(i => [i.id, i]));
   shows = new Map();
   for (const i of items) {
@@ -110,6 +112,16 @@ function startMeta() {
   // Tell the window about new posters so cards fill in as they arrive.
   meta.onChange(keys => {
     for (const k of sortedCache.keys()) if (k.endsWith('|year')) sortedCache.delete(k);
+    genreRowsCache = null;
+    // Episode names and stills for Continue watching cards already on screen.
+    const episodes = {};
+    for (const k of keys) {
+      if (!k.startsWith('episode:')) continue;
+      const [t, season, episode] = k.slice(8).split(':');
+      const e = meta.episode(+t, +season, +episode);
+      if (e) episodes[k.slice(8)] = { still: meta.still(e), name: e.n || '' };
+    }
+    if (Object.keys(episodes).length && win && !win.isDestroyed()) win.webContents.send('episodes', episodes);
     const posters = {};
     for (const k of keys) {
       for (const id of metaIndex.get(k) || []) {
@@ -131,6 +143,7 @@ function details(i) {
     overview: m ? m.o : '',
     genres: m ? meta.genreNames(kind, m) : [],
     backdrop: m ? meta.backdrop(m) : '',
+    backdropLarge: m ? meta.backdrop(m, 'original') : '',
     poster: i.logo || (m ? meta.poster(m, 'w500') : ''),
   };
 }
@@ -423,9 +436,12 @@ function summary() {
 // Only what the screen needs. Stream links stay in this process until something is played.
 function view(i) {
   const fav = user.favourites.includes(i.id);
-  const logo = i.logo || (i.kind !== 'live' && meta && meta.poster(metaFor(i))) || '';
-  if (i.kind === 'show') return { id: i.id, kind: 'show', name: i.name, logo, year: yearFor(i) || null, count: i.episodes.length, fav };
-  const v = { id: i.id, kind: i.kind, name: i.name, logo, group: i.group, fav };
+  const m = i.kind !== 'live' && i.kind !== 'series' ? metaFor(i) : null;
+  const logo = i.logo || (i.kind !== 'live' && meta && meta.poster(m || metaFor(i))) || '';
+  // Shown when the pointer rests on a poster.
+  const extra = m ? { rating: m.r || null, genres: meta.genreNames(metaKind(i), m).slice(0, 2) } : {};
+  if (i.kind === 'show') return { id: i.id, kind: 'show', name: i.name, logo, year: yearFor(i) || null, count: i.episodes.length, fav, ...extra };
+  const v = { id: i.id, kind: i.kind, name: i.name, logo, group: i.group, fav, ...extra };
   if (i.kind === 'movie') v.year = yearFor(i) || null;
   if (i.kind === 'series') Object.assign(v, { show: i.show, showId: i.showId, season: i.season, episode: i.episode });
   if (i.kind === 'live') {
@@ -464,10 +480,82 @@ function continueWatching() {
       seenShows.add(item.showId);
     }
     if (p.done) item = nextEpisode(item);
-    if (item) out.push(view(item));
+    if (item) out.push(wideView(item));
     if (out.length === 24) break;
   }
   return out;
+}
+
+// A Continue watching card: a wide picture (the episode's still once TMDB has it, else the show's
+// or movie's backdrop), the episode name and the time left.
+function wideView(i) {
+  const v = view(i);
+  const parent = i.kind === 'series' ? shows.get(i.showId) : i;
+  const m = metaFor(parent);
+  v.still = m ? meta.backdrop(m, 'w780') : '';
+  if (i.kind === 'series' && m && m.t && i.season && i.episode) {
+    v.episodeKey = MetaStore.episodeKey(m.t, i.season, i.episode);
+    const e = meta.episode(m.t, i.season, i.episode);
+    if (e && e.s) v.still = meta.still(e);
+    if (e && e.n) v.episodeName = e.n;
+  }
+  const p = user.progress[i.id];
+  if (p && !p.done && p.dur > p.pos) v.left = Math.round(p.dur - p.pos);
+  return v;
+}
+
+const takeTurns = (a, b) => {
+  const out = [];
+  for (let n = 0; n < Math.max(a.length, b.length); n++) { if (n < a.length) out.push(a[n]); if (n < b.length) out.push(b[n]); }
+  return out;
+};
+
+// The big banner on Home rotates through up to five titles that have a wide picture: what you
+// were watching, then this week's trending movies and shows, taking turns.
+function featured(cw) {
+  const watching = cw.map(v => lookup(v.kind === 'series' ? v.showId : v.id)).slice(0, 2);
+  const out = [], seen = new Set();
+  for (const i of [...watching, ...takeTurns(trending('movie'), trending('show'))]) {
+    if (!i || seen.has(i.id) || !(metaFor(i) || {}).b) continue;
+    seen.add(i.id);
+    const d = details(i);
+    d.reason = watching.includes(i) ? 'Continue watching' : 'Trending this week';
+    // What the Play button starts: the episode Continue watching has for this show, else the first.
+    if (i.kind === 'show') {
+      const next = cw.find(v => v.showId === i.id) || view(i.episodes[0]);
+      d.play = { id: next.id, season: next.season, episode: next.episode, resume: !!next.progress };
+    } else d.play = { id: i.id, resume: !!d.progress };
+    out.push(d);
+    if (out.length === 5) break;
+  }
+  return out;
+}
+
+// Genre rows on Home: the newest titles with posters, movies and shows taking turns. TMDB names
+// genres differently for movies and shows.
+const HOME_GENRES = [
+  ['Comedy', ['Comedy'], ['Comedy']],
+  ['Reality', [], ['Reality']],
+  ['Crime', ['Crime'], ['Crime']],
+  ['Action and adventure', ['Action', 'Adventure'], ['Action & Adventure']],
+];
+function genreRows() {
+  if (genreRowsCache) return genreRowsCache;
+  const pick = (kind, names) => {
+    const all = meta.data.genres[kind === 'movie' ? 'movie' : 'tv'] || {};
+    const ids = new Set(Object.keys(all).filter(id => names.includes(all[id])).map(Number));
+    const out = [];
+    if (!ids.size) return out;
+    for (const i of pool(kind, 'year')) {
+      const m = metaFor(i);
+      if (m && (i.logo || m.p) && (m.g || []).some(g => ids.has(g)) && out.push(i) === 24) break;
+    }
+    return out;
+  };
+  if (!meta) return [];
+  const rows = HOME_GENRES.map(([title, movie, tv]) => ({ title, ids: takeTurns(pick('movie', movie), pick('show', tv)).slice(0, 24).map(i => i.id) }));
+  if (rows.some(r => r.ids.length)) genreRowsCache = rows;     // empty until TMDB's genre list arrives
+  return rows;
 }
 
 const handlers = {
@@ -513,18 +601,19 @@ const handlers = {
   home() {
     if (meta) meta.pump();               // keeps the trending lists fresh
     const cw = continueWatching();
-    const rows = {
-      continueWatching: cw,
-      favourites: user.favourites.map(lookup).filter(Boolean).map(view),
-      trendingMovies: trending('movie').slice(0, 24).map(view),
-      trendingShows: trending('show').slice(0, 24).map(view),
-      newestMovies: pool('movie', 'year').slice(0, 24).map(view),
-      newestShows: pool('show', 'year').slice(0, 24).map(view),
-    };
-    // The big picture at the top: what you were watching, else the top trending title.
-    const first = [...cw.map(v => lookup(v.kind === 'series' ? v.showId : v.id)), ...trending('movie'), ...trending('show')]
-      .find(i => i && metaFor(i) && metaFor(i).b);
-    return { ...rows, hero: first ? details(first) : null };
+    if (meta && config && config.tmdbKey) {
+      meta.wantEpisodes(cw.filter(v => v.episodeKey && !v.episodeName).map(v => v.episodeKey.split(':').map(Number)));
+    }
+    const rows = [
+      { title: 'Continue watching', wide: true, items: cw },
+      { title: 'Favourites', items: user.favourites.map(lookup).filter(Boolean).map(view) },
+      { title: 'Trending movies', items: trending('movie').slice(0, 24).map(view) },
+      { title: 'Trending shows', items: trending('show').slice(0, 24).map(view) },
+      { title: 'Newest movies', items: pool('movie', 'year').slice(0, 24).map(view) },
+      { title: 'Newest shows', items: pool('show', 'year').slice(0, 24).map(view) },
+      ...genreRows().map(r => ({ title: r.title, items: r.ids.map(lookup).filter(Boolean).map(view) })),
+    ].filter(r => r.items.length);
+    return { featured: featured(cw), rows };
   },
   groups(kind) {
     const m = new Map();
@@ -598,7 +687,8 @@ const handlers = {
   },
   prefs: () => ({ 'sort.movie': DEFAULT_SORT.movie, 'sort.show': DEFAULT_SORT.show, ...user.prefs }),
   setPref({ key, value }) {
-    if (!/^sort\.(movie|show)$/.test(key) || !SORTS.includes(value)) throw new Error('Unknown setting.');
+    const ok = /^sort\.(movie|show)$/.test(key) ? SORTS.includes(value) : key === 'sidebar' && ['full', 'icons'].includes(value);
+    if (!ok) throw new Error('Unknown setting.');
     user.prefs = { ...user.prefs, [key]: value };
     saveUser();
   },
