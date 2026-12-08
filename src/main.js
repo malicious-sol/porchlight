@@ -345,24 +345,34 @@ function guideLinks() {
 }
 const guideLink = () => guideLinks().length > 0;
 
-// Tries each link until one gives listings for at least one channel.
+// Free guides for US and Canadian channels, used when the provider's own guide gives nothing.
+// They do not know the provider's channel ids, so channels are matched by name.
+const PUBLIC_GUIDES = [
+  ['the free US guide', 'https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz'],
+  ['the free Canada guide', 'https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz'],
+];
+
+async function downloadGuide(url) {
+  try { return { body: (await request(url, 300000)).body, via: '' }; }
+  catch (e) {
+    // This PC could not find the guide's server: look it up on public DNS instead.
+    if (!/ERR_NAME_NOT_RESOLVED/.test(e.message)) throw e;
+    const host = unresolvedHost;
+    const body = await downloadPublicDns(url).catch(e2 => { throw new Error(`${e.message}; public DNS: ${reason(e2)}`); });
+    return { body, via: host ? `, found ${host} through public DNS` : ', found through public DNS' };
+  }
+}
+
+// Tries each of the provider's guide links until one gives listings for at least one channel,
+// then falls back to the free guides.
 async function fetchGuide() {
-  const links = guideLinks();
-  if (!links.length) return { guide: null, note: 'No guide link yet. Add your EPG link in Settings to see listings.' };
   const live = items.filter(i => i.kind === 'live');
+  const links = guideLinks();
   const failed = [];
   let empty = null;
   for (const [label, url] of links) {
     try {
-      let body, via = '';
-      try { body = (await request(url, 300000)).body; }
-      catch (e) {
-        // This PC could not find the guide's server: look it up on public DNS instead.
-        if (!/ERR_NAME_NOT_RESOLVED/.test(e.message)) throw e;
-        const host = unresolvedHost;
-        body = await downloadPublicDns(url).catch(e2 => { throw new Error(`${e.message}; public DNS: ${reason(e2)}`); });
-        via = host ? `, found ${host} through public DNS` : ', found through public DNS';
-      }
+      const { body, via } = await downloadGuide(url);
       const fresh = await lib.parseXmltv(body, live);
       const count = Object.keys(fresh).length;
       if (!count) { empty = empty || fresh; failed.push(`${label} had no listings for your channels`); continue; }
@@ -370,7 +380,24 @@ async function fetchGuide() {
       return { guide: fresh, note: `Guide: ${count.toLocaleString()} channels have listings${also}` };
     } catch (e) { failed.push(`${label}: ${reason(e)}`); }
   }
-  return { guide: empty, note: `Guide could not be loaded. ${failed.map(f => f[0].toUpperCase() + f.slice(1)).join('. ')}.` };
+
+  const merged = {}, claimed = new Set(), used = [], publicFailed = [];
+  for (const [label, url] of PUBLIC_GUIDES) {
+    try {
+      const { body } = await downloadGuide(url);
+      const fresh = await lib.parseXmltv(body, live, Date.now(), { loose: true, claimed });
+      if (Object.keys(fresh).length) { Object.assign(merged, fresh); used.push(label); }
+      else publicFailed.push(`${label} had no listings for your channels`);
+    } catch (e) { publicFailed.push(`${label}: ${reason(e)}`); }
+  }
+  const count = Object.keys(merged).length;
+  const own = links.length ? "Your provider's own guide could not be loaded" : 'You have not added a guide link';
+  if (count) {
+    return { guide: merged, note: `Guide: ${count.toLocaleString()} channels have listings from ${used.join(' and ')}, ` +
+      `matched by channel name, so a few may be missing or wrong. ${own}.` };
+  }
+  const all = [...failed, ...publicFailed].map(f => f[0].toUpperCase() + f.slice(1));
+  return { guide: empty, note: `Guide could not be loaded. ${all.join('. ')}.` };
 }
 
 // A failed download keeps whatever guide we already had.
@@ -399,7 +426,7 @@ function summary() {
     configured: !!config,
     canRemember: canEncrypt(),
     loadedAt: status.loadedAt,
-    guideAt: guideLink() ? status.guideAt : 0,
+    guideAt: status.guideAt,
     notes: [...status.notes, status.guideNote].filter(Boolean),
     counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size },
     pictures: {

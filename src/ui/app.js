@@ -385,7 +385,7 @@ async function settingsPage() {
     });
   } },
     field('M3U link', url, summary.canRemember ? 'Stored encrypted on this PC, and only used to reach your provider.' : 'This PC cannot encrypt it, so it will not be saved.'),
-    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically.'),
+    field('Guide (EPG) link', epg, 'Optional. Apollo-style links get their guide automatically. If your provider has no working guide, Porchlight uses free US and Canada guides and matches channels by name.'),
     field('Extra playlists', extra),
     field('User agent', agent),
     el('div', { className: 'actions' }, buttons));

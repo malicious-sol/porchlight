@@ -97,15 +97,53 @@ function xmlTime(s) {
 }
 
 // Streams an XMLTV (optionally gzipped) body and keeps only the next 36 hours for known channels.
-async function parseXmltv(webStream, channels, now = Date.now()) {
-  const byTvg = new Map(), byName = new Map();
+// Looser names, for guides that are not the provider's own: "A&E (East) US" and the guide id
+// "A.and.E.HD.East.us2" both give "aande". East is the usual feed, so a name without West also
+// gets a key without East; Pacific counts as West.
+const NAME_NOISE = new Set(['hd', 'fhd', 'uhd', 'sd', '4k', 'us', 'usa', 'ca', 'can', 'us2', 'ca2', 'feed', 'national']);
+function looseKeys(name) {
+  const words = String(name || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ').replace(/\+/g, ' plus ')
+    .split(/[^a-z0-9]+/).filter(Boolean)
+    .map(w => (w === 'pacific' ? 'west' : w))
+    .filter(w => !NAME_NOISE.has(w));
+  if (!words.length) return [];
+  const key = words.join('');
+  if (words.includes('west')) return [key];
+  const usual = words.filter(w => w !== 'east').join('');
+  return usual && usual !== key ? [key, usual] : [key];
+}
+
+// Channels whose name or category points at another country, so a US or Canadian guide that
+// only matches by name would show the wrong listings: "UK| Discovery" is not the US Discovery.
+const ABROAD = new Set(['uk', 'gb', 'ie', 'au', 'nz', 'mx', 'br', 'pt', 'nl', 'de', 'es', 'it', 'in', 'pk', 'ph', 'ar',
+  'british', 'irish', 'australia', 'australian', 'mexico', 'brazil', 'brasil', 'india', 'indian', 'pakistan',
+  'philippines', 'arab', 'arabic', 'africa', 'african', 'caribbean', 'latino', 'latin', 'spanish', 'espanol',
+  'portuguese', 'german', 'italian']);
+const abroad = c => `${c.name} ${c.group || ''}`.toLowerCase().split(/[^a-z0-9]+/).some(w => ABROAD.has(w));
+
+// options.loose: also match channels by looseKeys (only for guides that are not the provider's).
+// options.claimed: ids that already have listings from an earlier guide; they are skipped here, and
+// the ids this guide gives listings to are added. A channel takes its listings from one guide
+// channel: one with its own tvg-id first, then an exact name, then a loose name.
+async function parseXmltv(webStream, channels, now = Date.now(), { loose = false, claimed = new Set() } = {}) {
+  const byTvg = new Map(), byName = new Map(), byLoose = new Map();
+  const add = (map, k, id) => { const l = map.get(k); if (l) l.push(id); else map.set(k, [id]); };
   for (const c of channels) {
-    if (c.tvgId) { const k = c.tvgId.toLowerCase(); byTvg.set(k, [...(byTvg.get(k) || []), c.id]); }
-    const n = norm(c.name);
-    byName.set(n, [...(byName.get(n) || []), c.id]);
+    if (claimed.has(c.id)) continue;
+    if (c.tvgId) add(byTvg, c.tvgId.toLowerCase(), c.id);
+    add(byName, norm(c.name), c.id);
+    if (loose && !abroad(c)) for (const k of looseKeys(c.name)) add(byLoose, k, c.id);
   }
-  const targets = new Map();
-  for (const [k, ids] of byTvg) targets.set(k, new Set(ids));
+  const targets = new Map(), owner = new Map();   // guide channel -> items; item -> [guide channel, rank]
+  const claim = (id, item, rank) => {
+    const was = owner.get(item);
+    if (was && was[1] >= rank) return;
+    if (was) targets.get(was[0]).delete(item);
+    owner.set(item, [id, rank]);
+    if (!targets.has(id)) targets.set(id, new Set());
+    targets.get(id).add(item);
+  };
   const guide = {};
 
   // A fetch() body (web stream) or a Node stream.
@@ -136,27 +174,37 @@ async function parseXmltv(webStream, channels, now = Date.now()) {
       const [, tag, attrText, body = ''] = m;
       const attr = k => { const a = attrText.match(new RegExp(`\\b${k}=(?:"([^"]*)"|'([^']*)')`)); return a ? decodeXml(a[1] ?? a[2]) : ''; };
       if (tag === 'channel') {
-        const id = attr('id').toLowerCase();
-        for (const d of body.matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/g)) {
-          for (const item of byName.get(norm(decodeXml(d[1]))) || []) {
-            if (!targets.has(id)) targets.set(id, new Set());
-            targets.get(id).add(item);
+        const rawId = attr('id'), id = rawId.toLowerCase();
+        const names = [...body.matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/g)].map(d => decodeXml(d[1]));
+        for (const item of byTvg.get(id) || []) claim(id, item, 3);
+        for (const name of names) {
+          for (const item of byName.get(norm(name)) || []) claim(id, item, 2);
+        }
+        if (loose) {
+          // Guide ids like "A.and.E.HD.East.us2" read as names too.
+          for (const name of [...names, rawId.replace(/\./g, ' ')]) {
+            for (const k of looseKeys(name)) for (const item of byLoose.get(k) || []) claim(id, item, 1);
           }
         }
       } else {
-        const ids = targets.get(attr('channel').toLowerCase());
-        if (!ids) continue;
+        const ch = attr('channel').toLowerCase();
+        const named = targets.get(ch), direct = byTvg.get(ch);
+        if (!named && !direct) continue;
         const start = xmlTime(attr('start')), stop = xmlTime(attr('stop'));
         if (!start || stop < now - 3600000 || start > now + 36 * 3600000) continue;
         const text = t => { const x = body.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`)); return x ? decodeXml(x[1]) : ''; };
         const programme = { start, stop, title: text('title') || 'Untitled', desc: text('desc').slice(0, 400) };
-        for (const id of ids) (guide[id] ||= []).push(programme);
+        const give = item => (guide[item] ||= []).push(programme);
+        if (named) named.forEach(give);
+        // Listings for a channel's own tvg-id count even without a <channel> entry, unless that
+        // channel was matched by name to another one.
+        if (direct) for (const item of direct) if (!owner.has(item)) give(item);
       }
     }
     buf = buf.slice(last);
     if (buf.length > 5e6) buf = buf.slice(-1e6);
   }
-  for (const list of Object.values(guide)) list.sort((a, b) => a.start - b.start);
+  for (const [item, list] of Object.entries(guide)) { list.sort((a, b) => a.start - b.start); claimed.add(item); }
   return guide;
 }
 
@@ -210,4 +258,4 @@ function apiGuideUrls(url) {
   return [epg + '/lite.xml.gz', epg + '/full.xml.gz'];
 }
 
-module.exports = { apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };
+module.exports = { looseKeys, abroad, apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };
