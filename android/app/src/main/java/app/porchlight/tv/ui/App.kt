@@ -5,6 +5,7 @@ package app.porchlight.tv.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -173,7 +174,7 @@ fun Rail(current: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
     val requesters = remember { Tab.entries.associateWith { FocusRequester() } }
     Box(modifier.fillMaxHeight().width(width + if (open) 40.dp else 0.dp).background(fade).onFocusChanged { open = it.hasFocus }) {
         Column(
-            Modifier.fillMaxHeight().width(width).padding(vertical = 22.dp, horizontal = 12.dp).focusRestorer(requesters.getValue(current)),
+            Modifier.fillMaxHeight().width(width).padding(vertical = 22.dp, horizontal = 12.dp).focusRestorer(requesters.getValue(current)).focusGroup(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(Modifier.height(40.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {

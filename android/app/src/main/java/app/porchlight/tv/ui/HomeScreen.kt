@@ -1,11 +1,14 @@
-@file:OptIn(ExperimentalTvMaterial3Api::class)
+@file:OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 
 package app.porchlight.tv.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -123,6 +127,19 @@ fun HomeScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, onExit:
     }
 
     val dismiss: (Card) -> Unit = { c -> scope.launch { graph.repo.dismiss(c) } }
+    // TVs scroll whatever has focus to a third of the way down the screen. That suits the rows,
+    // but the big picture should stay whole while its buttons have focus, so scroll to the top then.
+    val tvSpec = LocalBringIntoViewSpec.current
+    val homeSpec = remember(list, tvSpec) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                val hero = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+                if (hero != null && offset >= hero.offset && offset + size <= hero.offset + hero.size) return hero.offset.toFloat()
+                return tvSpec.calculateScrollDistance(offset, size, containerSize)
+            }
+        }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides homeSpec) {
     LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize(),
@@ -142,12 +159,18 @@ fun HomeScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, onExit:
                 )
             }
         }
+        // The rows themselves scroll sideways the usual TV way.
         if (data.continueWatching.isNotEmpty()) item(key = "cw") {
-            CardRow("Continue watching", data.continueWatching, { nav.open(it) }, wide = true, memory = memory, onLongClick = dismiss)
+            CompositionLocalProvider(LocalBringIntoViewSpec provides tvSpec) {
+                CardRow("Continue watching", data.continueWatching, { nav.open(it) }, wide = true, memory = memory, onLongClick = dismiss)
+            }
         }
         items(data.rows, key = { it.first }) { (title, cards) ->
-            CardRow(title, cards, { nav.open(it) }, memory = memory)
+            CompositionLocalProvider(LocalBringIntoViewSpec provides tvSpec) {
+                CardRow(title, cards, { nav.open(it) }, memory = memory)
+            }
         }
+    }
     }
 }
 

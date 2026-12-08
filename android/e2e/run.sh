@@ -13,8 +13,16 @@ mkdir -p "$OUT" media
 failed=0
 
 say() { echo "== $*"; }
-shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1"; }
-key() { for k in "$@"; do adb shell input keyevent "KEYCODE_$k"; sleep 0.6; done; }
+# What has focus, from the accessibility tree (Compose reports the focused button or card).
+focus() {
+  timeout 15 adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || { echo "?"; return; }
+  adb shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep 'focused="true"' | grep -o '\(text\|content-desc\)="[^"]\+"' | head -3 | tr '\n' ' '
+  echo
+}
+shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1, focus: $(focus)"; }
+key() { for k in "$@"; do adb shell input keyevent "KEYCODE_$k"; sleep 0.7; done; }
+# Into the side menu from anywhere on a page: Left until there is nothing further left.
+menu() { key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT; }
 
 # Short made-up test clips (a test pattern and a tone) are in media/; this remakes them if missing.
 if [ ! -f media/clip.ts ]; then
@@ -58,25 +66,26 @@ key BACK
 shot 06-home-top-after-back
 
 say "Menu"
-key DPAD_LEFT
+menu
 shot 07-menu
 
 say "Movies"
-key DPAD_DOWN DPAD_CENTER DPAD_RIGHT DPAD_RIGHT
+key DPAD_DOWN DPAD_CENTER
 shot 08-movies 3
-key DPAD_CENTER
+key DPAD_RIGHT DPAD_RIGHT DPAD_CENTER
 shot 09-movie-details 3
 key DPAD_CENTER
-shot 10-movie-playing 8
+shot 10-movie-playing 5
 key DPAD_DOWN
-shot 11-player-options
+shot 11-player-options 1
 key BACK BACK
 shot 12-back-to-details
 key BACK
 shot 13-back-to-movies
 
 say "Shows"
-key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_CENTER DPAD_RIGHT DPAD_RIGHT
+menu
+key DPAD_DOWN DPAD_CENTER
 shot 14-shows 3
 key DPAD_CENTER
 shot 15-show-details 3
@@ -85,25 +94,31 @@ shot 16-show-episodes
 key BACK
 
 say "Live TV"
-key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_CENTER DPAD_RIGHT DPAD_RIGHT
+menu
+key DPAD_DOWN DPAD_CENTER
 shot 17-live 3
-key DPAD_CENTER
+key DPAD_RIGHT DPAD_CENTER
 shot 18-live-playing 8
 key BACK
 
 say "Settings"
-key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_CENTER
+menu
+key DPAD_DOWN DPAD_CENTER
 shot 19-settings 3
 
 say "Search"
-key DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_CENTER DPAD_RIGHT DPAD_CENTER
+menu
+key DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_CENTER
+sleep 1
 adb shell input text "glass"
 key ENTER
 shot 20-search 3
 
-say "Continue watching on Home"
-key BACK DPAD_LEFT DPAD_DOWN DPAD_CENTER
+say "Back goes Home, now with Continue watching"
+key BACK
 shot 21-home-after 4
+key DPAD_DOWN
+shot 22-continue-watching
 
 say "Crashes"
 adb logcat -d > "$OUT/logcat.txt"
