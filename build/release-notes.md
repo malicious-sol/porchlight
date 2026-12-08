@@ -1,1 +1,3 @@
 - Live TV guide: when your provider's own guide can't be loaded, Porchlight now uses free public TV guides for US and Canadian channels (from epgshare01) and matches them to your channels by name. Channels from other countries are left out so they don't get the wrong listings. Settings shows how many channels have listings and where they came from.
+- The guide now only downloads when you open Live TV (at most every 12 hours), not at start-up or when the library refreshes, so it costs nothing if you don't watch live TV.
+- Full screen: the bar with Back, Next episode and Open in VLC hides after a couple of seconds and comes back when you move the mouse. Esc now leaves full screen first; press it again to close the player.
