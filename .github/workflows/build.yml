@@ -1,9 +1,12 @@
 name: Test and build
 
 on:
+  # The TV app (android/) has its own workflow, android.yml.
   pull_request:
+    paths-ignore: ['android/**', '.github/workflows/android.yml']
   push:
     branches: [main]
+    paths-ignore: ['android/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
