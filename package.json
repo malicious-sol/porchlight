@@ -1,7 +1,7 @@
 {
   "name": "porchlight",
   "productName": "Porchlight",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Personal M3U player",
   "author": "Porchlight",
   "main": "src/main.js",

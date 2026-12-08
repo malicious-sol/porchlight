@@ -1,3 +1,1 @@
-- Movies and Shows: genres are now in the list on the left (Action, Comedy, Drama and so on), above the years. Shows no longer list every show as its own category.
-- Posters for the movies and shows on screen are looked up first, and shows are looked up alongside movies instead of after all 20,000 movies.
-- Live TV guide: if the guide link in Settings does not work, Porchlight tries your provider's own guide links too. Settings says which one worked, or why each failed.
+- Live TV guide: when this PC cannot find the server your provider keeps its guide on, Porchlight looks the address up through public DNS (Cloudflare, then Google) and downloads the guide from there. Settings says when it did this.
