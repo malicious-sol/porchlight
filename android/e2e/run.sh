@@ -16,10 +16,11 @@ say() { echo "== $*"; }
 shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1"; }
 key() { for k in "$@"; do adb shell input keyevent "KEYCODE_$k"; sleep 0.6; done; }
 
-say "Test pictures and sound"
+# Short made-up test clips (a test pattern and a tone) are in media/; this remakes them if missing.
 if [ ! -f media/clip.ts ]; then
-  ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=440" -t 12 \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 25 -c:a aac -f mpegts media/clip.ts
+  say "Test pictures and sound"
+  ffmpeg -loglevel error -y -f lavfi -i "testsrc=size=640x360:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 10 \
+    -c:v libx264 -preset veryfast -crf 34 -pix_fmt yuv420p -g 50 -c:a aac -b:a 32k -ac 2 -f mpegts media/clip.ts
   ffmpeg -loglevel error -y -i media/clip.ts -c copy -movflags +faststart media/clip.mp4
 fi
 
@@ -54,7 +55,7 @@ shot 04-home-row
 key DPAD_DOWN DPAD_DOWN DPAD_DOWN
 shot 05-home-genres
 key BACK
-shot 06-home-top
+shot 06-home-top-after-back
 
 say "Menu"
 key DPAD_LEFT
