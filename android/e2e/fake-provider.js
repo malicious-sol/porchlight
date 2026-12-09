@@ -25,6 +25,22 @@ const channels = [
   ['Sports', 'Sports Central'], ['Sports', 'Goal Line'], ['Sports', 'Track and Field TV'], ['Sports', 'Fight Night'],
   ['Kids', 'Cartoon Corner'], ['Kids', 'Science Club'], ['Kids', 'Puppet Town'], ['Kids', 'Nature Kids'],
 ];
+// Sports replays (made-up teams), dated around today: one still to come, one with no date.
+const isoDay = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const sports = [
+  ['NBA', `NBA: Harbor Hawks vs Valley Kings ${isoDay(0)}`, 'wide'],
+  ['NHL', `NHL: North Bears vs Lake Pilots ${isoDay(0)}`, ''],
+  ['NBA', `NBA: Metro Owls @ Canyon Suns ${isoDay(1)}`, 'logo'],
+  ['NFL', `NFL Week 14: River Bisons @ Bay Captains ${isoDay(1)}`, ''],
+  ['NHL', `NHL: Iron Wolves vs Prairie Storm ${isoDay(2)}`, ''],
+  ['EPL', `EPL: Northgate v Eastfield ${isoDay(3)}`, 'logo'],
+  ['Formula 1', `Formula 1: Desert Grand Prix - Race ${isoDay(4)}`, ''],
+  ['UFC', `UFC 999: Stone vs Rivera ${isoDay(5)}`, ''],
+  ['NFL', `NFL Week 14: Pine Rangers vs Coast Jets ${isoDay(2)}`, ''],
+  ['EPL', `EPL: Westbrook v Southend ${isoDay(6)}`, ''],
+  ['NBA', `NBA: Summit Peaks vs Delta Rays ${isoDay(-3)}`, ''],
+  ['WWE', 'WWE Weekly Highlights', ''],
+];
 const movieGenres = [[28, 'Action'], [35, 'Comedy'], [18, 'Drama'], [10751, 'Family'], [53, 'Thriller']];
 const tvGenres = [[10764, 'Reality'], [80, 'Crime'], [35, 'Comedy'], [18, 'Drama']];
 
@@ -203,6 +219,8 @@ function handle(req, res, body) {
   if (p.startsWith('/tmdb/3/')) return tmdb(res, p.slice(5), url.searchParams);
   let m = /^\/tmdb\/img\/(w\d+)\/[pb]\/(\d+)\.png$/.exec(p);
   if (m) { const [w, h] = sizes[m[1]] || [300, 450]; res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png(w, h, +m[2])); }
+  m = /^\/sportlogo\/(\d+)\.png$/.exec(p);
+  if (m) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png(200, 200, 700 + +m[1])); }
   m = /^\/logo\/(\d+)\.png$/.exec(p);
   if (m) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png(320, 180, 500 + +m[1])); }
 
@@ -226,7 +244,19 @@ function handle(req, res, body) {
     res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
     return res.end(m3u(lines));
   }
+  // Sports replays come in pages too: 8 on the first, the rest on the second, then nothing new.
+  m = /^\/api\/list\/user\/pass\/m3u8\/events\/(\d+)$/.exec(p);
+  if (m) {
+    const page = +m[1];
+    const mine = page === 1 ? sports.slice(0, 8).map((s, i) => [s, i]) : page === 2 ? sports.slice(8).map((s, i) => [s, i + 8]) : [];
+    const lines = mine.flatMap(([[league, name, art], i]) => {
+      const logo = art === 'wide' ? ` tvg-logo="${host}/logo/${i}.png"` : art === 'logo' ? ` tvg-logo="${host}/sportlogo/${i}.png"` : '';
+      return [`#EXTINF:-1${logo} group-title="${league}",${name}`, `${host}/events/user/pass/${i}.mp4`];
+    });
+    res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+    return res.end(m3u(lines));
+  }
   if (/^\/live\/user\/pass\/\d+\.ts$/.test(p)) return paced(res);
-  if (/^\/(movie|series)\/user\/pass\/.+\.mp4$/.test(p)) return file(req, res, clipMp4, 'video/mp4');
+  if (/^\/(movie|series|events)\/user\/pass\/.+\.mp4$/.test(p)) return file(req, res, clipMp4, 'video/mp4');
   res.writeHead(404); res.end();
 }

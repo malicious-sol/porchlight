@@ -5,6 +5,13 @@ Porchlight for Google TV and Fire TV.
 (full steps in [android/README.md](https://github.com/malicious-sol/porchlight/blob/main/android/README.md)).
 Once installed, Porchlight finds new versions by itself: Settings > Updates.
 
+**1.3.0**
+- Sports: your provider's sports replays, latest games first under the day they were played,
+  with the leagues on the left and the Live TV sports categories under them. New replays are
+  fetched when you open Sports, at most once an hour. Hold OK on a replay to add it to
+  Favourites; replays you started show up in Continue watching.
+- Search finds sports replays too.
+
 **1.1.0**
 - Sync with the Windows app: Continue watching, finished episodes and favourites follow you
   between your PC and your TV. Set it up once on the PC (Settings > Sync), then send the code

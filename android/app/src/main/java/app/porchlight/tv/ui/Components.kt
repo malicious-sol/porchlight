@@ -40,11 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -66,6 +69,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
+import app.porchlight.core.Sports
 import app.porchlight.core.Titles
 import app.porchlight.tv.data.Card
 import app.porchlight.tv.data.CardKind
@@ -259,14 +263,111 @@ fun WideCard(card: Card, onClick: () -> Unit, modifier: Modifier = Modifier, wid
         border = ClickableSurfaceDefaults.border(focusedBorder = cardBorder()),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
     ) {
-        Picture(card.backdrop.ifEmpty { card.poster }, card.title, Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xE6000000))))
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            Text(card.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.text)
-            val sub = if (card.kind == CardKind.EPISODE) card.code else card.subtitle
-            if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = Pal.dim, maxLines = 1)
+        if (card.kind == CardKind.SPORT) {
+            // The tile already names the league and the match-up; the day goes at the bottom.
+            SportArt(card, Modifier.fillMaxSize(), showDay = true)
+        } else {
+            Picture(card.backdrop.ifEmpty { card.poster }, card.title, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xE6000000))))
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                Text(card.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.text)
+                val sub = if (card.kind == CardKind.EPISODE) card.code else card.subtitle
+                if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = Pal.dim, maxLines = 1)
+            }
         }
         if (card.progress > 0f) ProgressLine(card.progress, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+/**
+ * A sports replay's tile, as on the desktop: the league's colour and name, and the match-up. A wide
+ * picture from the provider covers it; a logo (narrower pictures) sits faintly behind the text.
+ */
+@Composable
+fun SportArt(card: Card, modifier: Modifier = Modifier, showDay: Boolean = false) {
+    val league = card.group.ifEmpty { "Sports" }
+    val colours = remember(league) {
+        val hue = Sports.hue(league).toFloat()
+        listOf(Color.hsl(hue, 0.42f, 0.27f), Color.hsl((hue + 35f) % 360f, 0.32f, 0.12f))
+    }
+    val sides = remember(card.title) { Sports.sides(card.title) }
+    // Null until the picture loads: then true for a logo, false for a picture that fills the tile.
+    var logo by remember(card.poster) { mutableStateOf<Boolean?>(null) }
+    Box(modifier.background(Brush.linearGradient(colours)), contentAlignment = Alignment.Center) {
+        Text(
+            league.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = Pal.text.copy(alpha = 0.75f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 9.dp, end = 12.dp).zIndex(1f),
+        )
+        Column(
+            Modifier.padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = if (showDay) 22.dp else 12.dp).zIndex(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (sides != null) {
+                MatchText(sides.first, 2)
+                Text(sides.second.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, color = Pal.text.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+                MatchText(sides.third, 2)
+            } else {
+                MatchText(card.title, 3)
+            }
+        }
+        if (showDay && card.day > 0) {
+            Text(
+                if (Sports.upcoming(card.day)) "Coming ${Sports.dayLabel(card.day)}" else Sports.dayLabel(card.day),
+                fontSize = 11.sp, color = Pal.text.copy(alpha = 0.7f), maxLines = 1,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).zIndex(1f),
+            )
+        }
+        if (card.poster.isNotEmpty()) {
+            AsyncImage(
+                model = card.poster,
+                contentDescription = null,
+                contentScale = if (logo == true) ContentScale.Fit else ContentScale.Crop,
+                onSuccess = { state ->
+                    val size = state.painter.intrinsicSize
+                    logo = !size.isSpecified || size.width < size.height * 1.4f
+                },
+                modifier = (if (logo == true) Modifier.fillMaxWidth(0.44f).fillMaxHeight(0.72f) else Modifier.fillMaxSize())
+                    .alpha(when (logo) { null -> 0f; true -> 0.16f; false -> 1f })
+                    .zIndex(if (logo == true) 0f else 2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MatchText(text: String, lines: Int) {
+    Text(text, fontSize = 15.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp, maxLines = lines, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, color = Pal.text)
+}
+
+/** A sports replay: its 16:9 tile, with the title and "League · day" underneath. */
+@Composable
+fun SportCard(
+    card: Card,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 208.dp,
+    memory: FocusMemory? = null,
+    onLongClick: (() -> Unit)? = null,
+    surfaceModifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier.width(width)) {
+        Surface(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            modifier = surfaceModifier.fillMaxWidth().aspectRatio(16f / 9f).remembered(memory, card.id).onFocusChanged { focused = it.isFocused },
+            shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            colors = ClickableSurfaceDefaults.colors(containerColor = Pal.raise, focusedContainerColor = Pal.raise),
+            border = ClickableSurfaceDefaults.border(focusedBorder = cardBorder()),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        ) {
+            SportArt(card, Modifier.fillMaxSize())
+            if (card.progress > 0f) ProgressLine(card.progress, Modifier.align(Alignment.BottomCenter))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(card.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (focused) Pal.text else Pal.text.copy(alpha = 0.85f))
+        Text(card.subtitle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim)
     }
 }
 
@@ -310,6 +411,7 @@ fun ChannelCard(
 fun AnyCard(card: Card, onClick: () -> Unit, memory: FocusMemory? = null, onLongClick: (() -> Unit)? = null) {
     when (card.kind) {
         CardKind.LIVE -> ChannelCard(card, onClick, memory = memory, onLongClick = onLongClick)
+        CardKind.SPORT -> SportCard(card, onClick, memory = memory, onLongClick = onLongClick)
         else -> PosterCard(card, onClick, memory = memory, onLongClick = onLongClick)
     }
 }

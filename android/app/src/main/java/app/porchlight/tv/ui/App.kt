@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsBasketball
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -75,6 +76,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Home),
     MOVIES("Movies", Icons.Filled.Movie),
     SHOWS("Shows", Icons.Filled.Tv),
+    SPORTS("Sports", Icons.Filled.SportsBasketball),
     LIVE("Live TV", Icons.Filled.LiveTv),
     SETTINGS("Settings", Icons.Filled.Settings),
 }
@@ -132,7 +134,7 @@ class Nav(private val holder: SaveableStateHolder) {
         when (card.kind) {
             CardKind.MOVIE -> push(Screen.Movie(card.id))
             CardKind.SHOW -> push(Screen.Show(card.id))
-            CardKind.EPISODE, CardKind.LIVE -> push(Screen.Player(card.id))
+            CardKind.EPISODE, CardKind.LIVE, CardKind.SPORT -> push(Screen.Player(card.id))
         }
     }
 }
@@ -179,6 +181,7 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
                     Tab.HOME -> HomeScreen(graph, nav, key, memory, onExit)
                     Tab.MOVIES -> BrowseScreen(graph, nav, key, memory, CardKind.MOVIE)
                     Tab.SHOWS -> BrowseScreen(graph, nav, key, memory, CardKind.SHOW)
+                    Tab.SPORTS -> SportsScreen(graph, nav, key, memory)
                     Tab.LIVE -> BrowseScreen(graph, nav, key, memory, CardKind.LIVE)
                     Tab.SEARCH -> SearchScreen(graph, nav, key, memory)
                     Tab.SETTINGS -> SettingsScreen(graph, welcome = false)

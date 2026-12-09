@@ -247,7 +247,7 @@ fun SettingsScreen(graph: Graph, welcome: Boolean) {
                 summary?.let { s ->
                     item {
                         val nf = NumberFormat.getIntegerInstance()
-                        Dim("${nf.format(s.live)} channels, ${nf.format(s.movies)} movies, ${nf.format(s.shows)} shows")
+                        Dim("${nf.format(s.live)} channels, ${nf.format(s.movies)} movies, ${nf.format(s.shows)} shows" + if (s.sports > 0) ", ${nf.format(s.sports)} sports replays" else "")
                     }
                     s.notes.forEach { n -> item { Dim(n, size = 12) } }
                 }
