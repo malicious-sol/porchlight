@@ -262,6 +262,7 @@ private fun PlayerContent(graph: Graph, nav: Nav, info: PlayInfo) {
             graph.scope.launch {
                 if (dur > 0) graph.repo.saveProgress(info.id, dur, dur)
                 graph.repo.bump()
+                graph.syncSoon()
             }
             if (info.nextId != null) nav.replace(Screen.Player(info.nextId)) else nav.back()
         }
@@ -284,7 +285,7 @@ private fun PlayerContent(graph: Graph, nav: Nav, info: PlayInfo) {
         val dur = player.duration
         graph.scope.launch {
             if (!live && dur > 0 && dur != C.TIME_UNSET) graph.repo.saveProgress(info.id, pos, dur)
-            if (thenRefresh) graph.repo.bump()
+            if (thenRefresh) { graph.repo.bump(); if (!live) graph.syncSoon() }
         }
     }
 

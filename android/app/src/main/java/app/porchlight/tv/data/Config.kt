@@ -60,11 +60,11 @@ class ConfigStore(context: Context) {
         )
     }.getOrNull()
 
-    private companion object {
-        const val ALIAS = "porchlight-settings"
-        const val TRANSFORM = "AES/GCM/NoPadding"
+    companion object {
+        private const val ALIAS = "porchlight-settings"
+        private const val TRANSFORM = "AES/GCM/NoPadding"
 
-        fun key(): SecretKey {
+        private fun key(): SecretKey {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
             val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -78,14 +78,15 @@ class ConfigStore(context: Context) {
             return gen.generateKey()
         }
 
-        fun encrypt(plain: String): String {
+        /** Also used for the sync codes (see SyncEngine). */
+        internal fun encrypt(plain: String): String {
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val out = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             return Base64.encodeToString(out, Base64.NO_WRAP)
         }
 
-        fun decrypt(text: String): String {
+        internal fun decrypt(text: String): String {
             val all = Base64.decode(text, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all, 0, 12))

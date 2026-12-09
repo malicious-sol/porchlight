@@ -2,7 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 const names = ['summary', 'connect', 'refresh', 'settings', 'forget', 'home', 'groups', 'list', 'show', 'guide',
   'favourite', 'play', 'progress', 'dismiss', 'vlc', 'fullscreen', 'prefs', 'setPref',
   'genres', 'details', 'want', 'setTmdbKey', 'openLink', 'updateStatus', 'checkForUpdates', 'installUpdate',
-  'wantGuide', 'onAir', 'isFullscreen'];
+  'wantGuide', 'onAir', 'isFullscreen', 'stopped', 'vlcStatus', 'vlcChoose',
+  'profiles', 'switchProfile', 'addProfile', 'renameProfile', 'removeProfile',
+  'syncStatus', 'syncNow', 'syncSetup', 'syncLink', 'syncUnlink', 'syncMakeCode', 'syncCode', 'syncForgetPerson', 'copy',
+  'downloads', 'download', 'downloadSeason', 'downloadState', 'downloadPause', 'downloadResume', 'downloadRemove',
+  'downloadFolder', 'openDownloads', 'showDownload'];
 contextBridge.exposeInMainWorld('api', {
   ...Object.fromEntries(names.map(n => [n, async arg => {
     const r = await ipcRenderer.invoke(n, arg);
@@ -21,4 +25,10 @@ contextBridge.exposeInMainWorld('api', {
   onFullscreen: fn => { ipcRenderer.on('fullscreen', (_e, on) => fn(on)); },
   // The movie relay is waiting on a busy provider: { waiting, why }.
   onStream: fn => { ipcRenderer.on('stream', (_e, state) => fn(state)); },
+  // The download list changed: { list, folder, free }.
+  onDownloads: fn => { ipcRenderer.on('downloads', (_e, d) => fn(d)); },
+  // Sync started, finished or failed: the same as syncStatus().
+  onSync: fn => { ipcRenderer.on('sync', (_e, s) => fn(s)); },
+  // Another device's changes arrived: progress or favourites may differ.
+  onSynced: fn => { ipcRenderer.on('synced', () => fn()); },
 });

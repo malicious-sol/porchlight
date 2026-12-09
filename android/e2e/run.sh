@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check for the TV app, run by CI inside an Android TV emulator. It serves a made-up
-# provider and TMDB from this computer, installs the debug APK, fills in Settings the way a phone
-# would, walks through the screens with the remote and takes a screenshot of each one.
+# provider, TMDB and GitHub (for sync) from this computer, installs the debug APK, fills in
+# Settings the way a phone would, walks through the screens with the remote and takes a
+# screenshot of each one.
 # Usage (from android/, with an emulator running): e2e/run.sh [output dir]
 set -uo pipefail
 OUT=$(realpath -m "${1:-e2e/out}")
@@ -15,6 +16,12 @@ failed=0
 say() { echo "== $*"; }
 shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "   screenshot $1"; }
 key() { for k in "$@"; do adb shell input keyevent "KEYCODE_$k"; sleep 0.7; done; }
+# The phone form (Settings must be on screen): sends a sync code made by the fake GitHub.
+send_code() {
+  curl -s -o "$OUT/sync-answer-$1.html" -w "   sync code for $1 answered %{http_code}\n" \
+    --data-urlencode "code=$CODE" --data-urlencode "sync=$(curl -s "http://127.0.0.1:$PORT/sync-code/$1")" \
+    http://127.0.0.1:8642/save
+}
 # Into the side menu from anywhere on a page: Left until there is nothing further left.
 menu() { key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT; }
 
@@ -103,6 +110,12 @@ menu
 key DPAD_DOWN DPAD_CENTER
 shot 19-settings 3
 
+say "Sync: Mason's code from 'the phone' (his PC already has a favourite and a half-watched movie)"
+send_code mason
+shot 19b-settings-synced 8
+key DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN
+shot 19c-settings-profiles-and-sync 2
+
 say "Search"
 menu
 key DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_CENTER
@@ -116,6 +129,35 @@ key BACK
 shot 21-home-after 4
 key DPAD_DOWN
 shot 22-continue-watching
+
+say "Sync: what the TV wrote to GitHub"
+sleep 8
+curl -s "http://127.0.0.1:$PORT/sync-report" > "$OUT/sync-report.json"
+sed 's/^/SYNC /' "$OUT/sync-report.json"; echo
+node -e '
+  const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const tv = Object.entries(r.files).find(([k]) => k.startsWith("people/a1a1a1a1a1a1/") && !k.endsWith("/pc0000000001"));
+  if (!tv) { console.log("The TV never wrote its sync file for Mason."); process.exit(1); }
+  const s = tv[1];
+  if (s.error) { console.log("The TV sync file does not decrypt with the desktop code: " + s.error); process.exit(1); }
+  if (!(s.fav[r.ids.favourite] || {}).on) { console.log("The TV sync file lacks the favourite from the PC."); process.exit(1); }
+  if (!s.progress[r.ids.halfWatched]) { console.log("The TV sync file lacks the half-watched movie from the PC."); process.exit(1); }
+  console.log("   the TV merged the PC file and wrote its own (" + tv[0] + "), readable by the desktop code");
+' "$OUT/sync-report.json" || failed=1
+
+say "Profiles: Dad's code makes a second profile, and the next start asks who's watching"
+menu
+key DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_CENTER
+shot 23-settings-again 3
+send_code dad
+shot 24-settings-dad 8
+adb shell am force-stop "$PKG"
+adb shell am start -W -n "$PKG/.MainActivity" --es setupCode "$CODE"
+shot 25-whos-watching 6
+key DPAD_CENTER
+shot 26-home-as-dad 5
+grep -q "PUT /gh/repos/tester/porchlight-sync/contents/people/d4d4d4d4d4d4/" <(curl -s "http://127.0.0.1:$PORT/log") \
+  || { echo "Dad's profile never wrote its sync file."; failed=1; }
 
 say "Crashes"
 adb logcat -d > "$OUT/logcat.txt"

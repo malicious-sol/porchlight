@@ -1,13 +1,18 @@
-const { app, BrowserWindow, ipcMain, session, safeStorage, Menu, net, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, safeStorage, Menu, net, shell, dialog, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const dns = require('dns');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 const lib = require('./lib');
 const { MetaStore } = require('./meta');
 const { createRelay } = require('./relay');
+const { createDownloads } = require('./downloads');
+const syncCore = require('./sync-core');
+const { createGitHub, syncOnce, SyncError } = require('./sync');
+const { findVlc } = require('./vlc');
 
 const PARTITION = 'porchlight'; // not "persist:" - nothing from the provider is cached to disk
 const DEFAULT_UA = 'VLC/3.0.20 LibVLC/3.0.20';
@@ -20,7 +25,11 @@ let unresolvedHost = '';                 // host name only, never the full link
 let config = null;                       // { url, epgUrl, extra: [], userAgent, tmdbKey }
 let meta = null;                         // TMDB posters and details, see meta.js
 let metaIndex = new Map();               // TMDB title key -> ids of the movies and shows it belongs to
-let user = { favourites: [], progress: {}, prefs: {} };
+// The current profile's history: progress { id: { pos, dur, done, at } }, gone { id: at } (removed
+// from Continue watching), fav { id: { on, at } } (favourites, with removals kept for sync), prefs.
+let user = { progress: {}, gone: {}, fav: {}, prefs: {} };
+let device = {};                         // this PC's own choices: { downloadsFolder, vlcPath }
+let downloads = null;                    // see downloads.js
 const SORTS = ['added', 'year', 'az'];
 const DEFAULT_SORT = { movie: 'year', show: 'az' };
 // Pages Settings may open in the browser. Nothing else leaves the app.
@@ -28,6 +37,9 @@ const LINKS = {
   'tmdb-api': 'https://www.themoviedb.org/settings/api',
   'tmdb': 'https://www.themoviedb.org/',
   'releases': 'https://github.com/malicious-sol/porchlight/releases',
+  'vlc': 'https://www.videolan.org/vlc/',
+  'new-repo': 'https://github.com/new',
+  'new-token': 'https://github.com/settings/personal-access-tokens/new',
 };
 let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, rebuilt with the library
 let genreRowsCache = null;               // Home's genre rows, rebuilt when the library or TMDB details change
@@ -51,8 +63,240 @@ function saveSecret(name, value) {
 function loadSecret(name) {
   try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(file(name)))); } catch { return null; }
 }
-const saveUser = () => writeAtomic('user.json', JSON.stringify(user));
+// favourites is written too, so an older Porchlight still finds them.
+const saveUser = () => writeAtomic(userFile(profiles.current), JSON.stringify({ ...user, favourites: favList() }));
+const saveDevice = () => writeAtomic('device.json', JSON.stringify(device));
+const isFav = id => !!(user.fav[id] && user.fav[id].on);
+const favList = () => Object.entries(user.fav).filter(([, f]) => f.on).sort((a, b) => b[1].at - a[1].at).map(([id]) => id);
 const saveLibrary = () => saveSecret('library.bin', { items, guide, status, playlistEpg });
+
+// ---------- profiles ----------
+// Everyone on this PC can have a profile with their own Continue watching, favourites and sort
+// choices. The first one keeps its history in user.json (as before profiles); others in user-<id>.json.
+let profiles = { current: 'main', list: [{ id: 'main', name: 'Me' }] };
+const userFile = id => (id === 'main' ? 'user.json' : `user-${id}.json`);
+const saveProfiles = () => writeAtomic('profiles.json', JSON.stringify(profiles));
+const cleanProfileName = name => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+
+function loadUser(id) {
+  let u = {};
+  try { u = JSON.parse(fs.readFileSync(file(userFile(id)), 'utf8')) || {}; } catch { /* a new profile */ }
+  const out = { progress: u.progress || {}, gone: u.gone || {}, fav: u.fav || {}, prefs: u.prefs || {} };
+  // Up to 1.4 favourites were a plain list, newest first.
+  if (!u.fav && Array.isArray(u.favourites)) {
+    const now = Date.now();
+    u.favourites.forEach((fid, n) => { out.fav[fid] = { on: true, at: now - n * 1000 }; });
+  }
+  return out;
+}
+
+function loadProfiles() {
+  try {
+    const p = JSON.parse(fs.readFileSync(file('profiles.json'), 'utf8'));
+    if (p && Array.isArray(p.list) && p.list.length) profiles = { current: p.list.some(x => x.id === p.current) ? p.current : p.list[0].id, list: p.list };
+  } catch { /* one profile, as before */ }
+  user = loadUser(profiles.current);
+}
+
+function profileList() {
+  return {
+    current: profiles.current,
+    list: profiles.list.map(p => ({ id: p.id, name: p.name, synced: syncCfg.links[p.id] ? syncCfg.links[p.id].name || p.name : '' })),
+  };
+}
+
+async function switchProfile(id) {
+  if (!profiles.list.some(p => p.id === id)) throw new Error('That profile is gone.');
+  if (id === profiles.current) return profileList();
+  if (syncRunning) await syncRunning.catch(() => {});
+  saveUser();
+  profiles.current = id;
+  saveProfiles();
+  user = loadUser(id);
+  syncSoon(500);
+  return profileList();
+}
+
+// ---------- sync between devices (see sync-core.js) ----------
+// sync.bin (encrypted): { device, owner: { repo, token } | null, people: [{ name, person, key }],
+// links: { profileId: { repo, token, person, key, name } } }. sync.json: what was seen last time.
+let syncCfg = { device: '', owner: null, people: [], links: {} };
+let syncMemo = {};
+let syncInfo = { at: 0, error: '' };
+let syncRunning = null, syncTimer = null;
+let github = null;
+
+function loadSync() {
+  syncCfg = { device: '', owner: null, people: [], links: {}, ...(loadSecret('sync.bin') || {}) };
+  try { syncMemo = JSON.parse(fs.readFileSync(file('sync.json'), 'utf8')) || {}; } catch { syncMemo = {}; }
+  if (!syncCfg.device) syncCfg.device = syncCore.randomId();
+}
+const saveSync = () => saveSecret('sync.bin', syncCfg);
+const currentLink = () => syncCfg.links[profiles.current] || null;
+
+function syncStatus() {
+  const link = currentLink();
+  return {
+    canSave: canEncrypt(),
+    linked: !!link,
+    name: link ? link.name : '',
+    person: link ? link.person : '',
+    repo: link ? link.repo : '',
+    at: syncInfo.at,
+    error: syncInfo.error,
+    busy: !!syncRunning,
+    owner: syncCfg.owner ? { repo: syncCfg.owner.repo } : null,
+    people: syncCfg.people.map(p => ({ name: p.name, person: p.person })),
+  };
+}
+const tellSync = () => { if (win && !win.isDestroyed()) win.webContents.send('sync', syncStatus()); };
+
+function syncSoon(ms = 4000) {
+  clearTimeout(syncTimer);
+  if (currentLink()) syncTimer = setTimeout(() => syncNow().catch(() => {}), ms);
+}
+
+function syncNow() {
+  const link = currentLink();
+  if (!link) return Promise.resolve(syncStatus());
+  if (syncRunning) return syncRunning;
+  syncRunning = (async () => {
+    try {
+      const state = { progress: user.progress, gone: user.gone, fav: user.fav };
+      const r = await syncOnce(github, link, syncCfg.device, state, syncMemo[link.person]);
+      syncMemo[link.person] = r.memo;
+      writeAtomic('sync.json', JSON.stringify(syncMemo));
+      if (r.changed) {
+        saveUser();
+        if (win && !win.isDestroyed()) win.webContents.send('synced');
+      }
+      syncInfo = { at: Date.now(), error: r.unreadable ? 'Some sync files could not be read. They were made with an old code, and were skipped.' : '' };
+    } catch (e) {
+      syncInfo = { ...syncInfo, error: e instanceof SyncError ? e.message : `Sync failed: ${reason(e)}` };
+    } finally {
+      syncRunning = null;
+      tellSync();
+    }
+    return syncStatus();
+  })();
+  tellSync();
+  return syncRunning;
+}
+
+const syncHandlers = {
+  syncStatus,
+  syncNow,
+  // The person who owns the GitHub repository sets it up once. This profile joins straight away.
+  async syncSetup({ token, repo, name }) {
+    if (!canEncrypt()) throw new Error('This PC cannot keep the token encrypted, so sync cannot be set up here.');
+    token = String(token || '').trim();
+    repo = await github.checkRepo(token, repo);
+    // The name this profile goes by on every device (and on "Who's watching?").
+    const me = profiles.list.find(p => p.id === profiles.current);
+    if (cleanProfileName(name)) { me.name = cleanProfileName(name); saveProfiles(); }
+    syncCfg.owner = { repo, token };
+    // Codes made before (if the token changed) get the new token.
+    for (const l of Object.values(syncCfg.links)) if (l.repo === repo) l.token = token;
+    if (!currentLink()) {
+      const person = { name: me.name, person: syncCore.randomId(), key: syncCore.newKey() };
+      syncCfg.people.push(person);
+      syncCfg.links[profiles.current] = { repo, token, ...person };
+    }
+    saveSync();
+    return syncNow();
+  },
+  // A code from whoever set up sync. A profile already synced as someone else gets a new profile.
+  async syncLink(code) {
+    if (!canEncrypt()) throw new Error('This PC cannot keep the code encrypted, so sync cannot be set up here.');
+    const c = syncCore.readCode(code);
+    let link = currentLink();
+    if (link && link.person === c.person) { syncCfg.links[profiles.current] = { ...link, ...c }; saveSync(); return { ...(await syncNow()), profiles: profileList() }; }
+    // Someone who already has a profile here: switch to it.
+    const theirs = profiles.list.find(p => syncCfg.links[p.id] && syncCfg.links[p.id].person === c.person);
+    if (theirs) {
+      await switchProfile(theirs.id);
+      syncCfg.links[theirs.id] = { ...syncCfg.links[theirs.id], ...c };
+      saveSync();
+      return { ...(await syncNow()), profiles: profileList() };
+    }
+    if (link) {
+      const id = syncCore.randomId();
+      profiles.list.push({ id, name: cleanProfileName(c.name) || 'Profile' });
+      saveProfiles();
+      await switchProfile(id);
+    } else {
+      const me = profiles.list.find(p => p.id === profiles.current);
+      if (me.name === 'Me' && c.name) { me.name = cleanProfileName(c.name); saveProfiles(); }
+    }
+    syncCfg.links[profiles.current] = { repo: c.repo, token: c.token, person: c.person, key: c.key, name: c.name };
+    saveSync();
+    return { ...(await syncNow()), profiles: profileList() };
+  },
+  // Stop syncing this profile. Its history stays on this PC.
+  syncUnlink() {
+    delete syncCfg.links[profiles.current];
+    saveSync();
+    syncInfo = { at: 0, error: '' };
+    return syncStatus();
+  },
+  // A code for someone else (or for this profile on another device).
+  syncMakeCode(name) {
+    const owner = syncCfg.owner;
+    if (!owner) throw new Error('Set up sync first.');
+    name = cleanProfileName(name);
+    if (!name) throw new Error('Type their name first.');
+    const person = { name, person: syncCore.randomId(), key: syncCore.newKey() };
+    syncCfg.people.push(person);
+    saveSync();
+    return syncCore.makeCode({ ...owner, ...person });
+  },
+  syncCode(person) {
+    const link = currentLink();
+    if (link && (!person || person === link.person)) return syncCore.makeCode(link);
+    const p = syncCfg.owner && syncCfg.people.find(x => x.person === person);
+    if (!p) throw new Error('That code is gone.');
+    return syncCore.makeCode({ ...syncCfg.owner, ...p });
+  },
+  copy: text => clipboard.writeText(String(text || '').slice(0, 4000)),
+  syncForgetPerson(person) {
+    syncCfg.people = syncCfg.people.filter(p => p.person !== person);
+    saveSync();
+    return syncStatus();
+  },
+};
+
+const profileHandlers = {
+  profiles: profileList,
+  switchProfile,
+  addProfile(name) {
+    name = cleanProfileName(name);
+    if (!name) throw new Error('Type a name first.');
+    if (profiles.list.length >= 8) throw new Error('That is the most profiles one PC can have.');
+    const id = syncCore.randomId();
+    profiles.list.push({ id, name });
+    saveProfiles();
+    return profileList();
+  },
+  renameProfile({ id, name }) {
+    const p = profiles.list.find(x => x.id === id);
+    name = cleanProfileName(name);
+    if (!p || !name) throw new Error('Type a name first.');
+    p.name = name;
+    saveProfiles();
+    return profileList();
+  },
+  async removeProfile(id) {
+    if (profiles.list.length < 2) throw new Error('This is the only profile.');
+    if (!profiles.list.some(p => p.id === id)) return profileList();
+    if (id === profiles.current) await switchProfile(profiles.list.find(p => p.id !== id).id);
+    profiles.list = profiles.list.filter(p => p.id !== id);
+    saveProfiles();
+    // The first profile's file is user.json; if it goes, the history goes with it.
+    fs.rmSync(file(userFile(id)), { force: true });
+    if (syncCfg.links[id]) { delete syncCfg.links[id]; saveSync(); }
+    return profileList();
+  },
+};
 
 function index(list) {
   items = list;
@@ -437,7 +681,7 @@ function summary() {
 
 // Only what the screen needs. Stream links stay in this process until something is played.
 function view(i) {
-  const fav = user.favourites.includes(i.id);
+  const fav = isFav(i.id);
   const m = i.kind !== 'live' && i.kind !== 'series' ? metaFor(i) : null;
   const logo = i.logo || (i.kind !== 'live' && meta && meta.poster(m || metaFor(i))) || '';
   // Shown when the pointer rests on a poster.
@@ -454,6 +698,7 @@ function view(i) {
   const p = user.progress[i.id];
   if (p && p.dur) v.progress = Math.min(1, p.pos / p.dur);
   if (p && !p.done) v.resumeAt = Math.round(p.pos);   // where Resume starts; finished ones start over
+  if (i.kind === 'movie' || i.kind === 'series') { const d = downloadState(i.id); if (d) v.download = d; }
   return v;
 }
 
@@ -561,7 +806,100 @@ function genreRows() {
   return rows;
 }
 
+// ---------- VLC ----------
+const vlcPath = () => findVlc({ chosen: device.vlcPath, readShortcut: p => shell.readShortcutLink(p).target });
+
+// ---------- downloads (see downloads.js) ----------
+const downloadsFolder = () => device.downloadsFolder || path.join(app.getPath('videos'), 'Porchlight');
+function existingParent(dir) {
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  return dir;
+}
+
+// What the queue keeps about a title, so it shows (and plays) even with no internet.
+function downloadEntry(i) {
+  const parent = i.kind === 'series' ? shows.get(i.showId) : i;
+  const m = metaFor(parent);
+  const poster = (parent && parent.logo) || (m && meta.poster(m)) || '';
+  return { id: i.id, kind: i.kind, name: i.name, show: i.show || '', showId: i.showId || '', season: i.season || 0, episode: i.episode || 0,
+    year: i.kind === 'movie' ? yearFor(i) || null : null, poster };
+}
+
+// Posters are saved beside the list, so the Downloads page looks right offline.
+async function savePoster(id) {
+  const r = downloads.record(id);
+  if (!r || !r.poster || r.posterFile || !/^https?:/i.test(r.poster)) return;
+  try {
+    const res = await net.fetch(r.poster, { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) return;
+    fs.mkdirSync(file('posters'), { recursive: true });
+    const f = path.join(file('posters'), crypto.createHash('sha1').update(id).digest('hex').slice(0, 16) + '.jpg');
+    fs.writeFileSync(f, Buffer.from(await res.arrayBuffer()));
+    r.posterFile = f;
+    downloads.flush();
+  } catch { /* the page shows the online poster, or initials */ }
+}
+
+function downloadsView() {
+  const list = downloads.list().map(d => {
+    const r = downloads.record(d.id);
+    const poster = r && r.posterFile && relay && fs.existsSync(r.posterFile) ? relay.fileUrl(r.posterFile) : d.poster;
+    const p = user.progress[d.id];
+    return { ...d, poster, progress: p && p.dur ? Math.min(1, p.pos / p.dur) : 0, resumeAt: p && !p.done ? Math.round(p.pos) : 0 };
+  });
+  let free = null;
+  try { const st = fs.statfsSync(existingParent(downloadsFolder())); free = st.bavail * st.bsize; } catch { /* unknown */ }
+  return { list, folder: downloadsFolder(), free };
+}
+
+function downloadState(id) {
+  const d = downloads && downloads.stateOf(id);
+  if (!d) return null;
+  return { state: d.state, percent: d.total ? Math.min(99, Math.floor(d.bytes * 100 / d.total)) : 0 };
+}
+
+const downloadHandlers = {
+  downloads: downloadsView,
+  // Movies and episodes, by id. Returns how many were added.
+  download(ids) {
+    const list = [].concat(ids).map(id => byId.get(id)).filter(i => i && (i.kind === 'movie' || i.kind === 'series'));
+    if (!list.length) throw new Error('Only movies and episodes can be downloaded.');
+    const added = downloads.add(list.map(downloadEntry));
+    for (const i of list) savePoster(i.id);
+    return added;
+  },
+  downloadSeason({ showId, season }) {
+    const s = shows.get(showId);
+    if (!s) throw new Error('That show is no longer in your playlist.');
+    return downloadHandlers.download(s.episodes.filter(e => e.season === season).map(e => e.id));
+  },
+  downloadState,
+  downloadPause: id => downloads.pause(id),
+  downloadResume: id => downloads.resume(id),
+  downloadRemove(id) {
+    const r = downloads.record(id);
+    if (r && r.posterFile) fs.rm(r.posterFile, { force: true }, () => {});
+    downloads.remove(id);
+  },
+  async downloadFolder() {
+    const r = await dialog.showOpenDialog(win, { title: 'Save downloads in', defaultPath: existingParent(downloadsFolder()), properties: ['openDirectory', 'createDirectory'] });
+    if (!r.canceled && r.filePaths[0]) { device.downloadsFolder = r.filePaths[0]; saveDevice(); }
+    return downloadsView();
+  },
+  openDownloads() {
+    fs.mkdirSync(downloadsFolder(), { recursive: true });
+    shell.openPath(downloadsFolder());
+  },
+  showDownload(id) {
+    const f = downloads.fileOf(id);
+    if (f) shell.showItemInFolder(f);
+  },
+};
+
 const handlers = {
+  ...profileHandlers,
+  ...syncHandlers,
+  ...downloadHandlers,
   summary,
   async connect(input) {
     const clean = s => String(s || '').trim();
@@ -594,8 +932,13 @@ const handlers = {
     generation++;
     config = null; guide = {}; playlistEpg = undefined; index([]);
     status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
-    user = { favourites: [], progress: {}, prefs: {} };
-    for (const n of ['config.bin', 'library.bin', 'user.json']) fs.rmSync(file(n), { force: true });
+    // Every profile and the sync settings go too. Downloaded files stay where they are.
+    for (const p of profiles.list) fs.rmSync(file(userFile(p.id)), { force: true });
+    profiles = { current: 'main', list: [{ id: 'main', name: 'Me' }] };
+    user = loadUser('main');
+    syncCfg = { device: syncCfg.device, owner: null, people: [], links: {} };
+    syncMemo = {};
+    for (const n of ['config.bin', 'library.bin', 'user.json', 'profiles.json', 'sync.bin', 'sync.json']) fs.rmSync(file(n), { force: true });
     meta.setKey('');
     meta.clear();
     await ses.clearCache();
@@ -609,7 +952,7 @@ const handlers = {
     }
     const rows = [
       { title: 'Continue watching', wide: true, items: cw },
-      { title: 'Favourites', items: user.favourites.map(lookup).filter(Boolean).map(view) },
+      { title: 'Favourites', items: favList().map(lookup).filter(Boolean).map(view) },
       { title: 'Trending movies', items: trending('movie').slice(0, 24).map(view) },
       { title: 'Trending shows', items: trending('show').slice(0, 24).map(view) },
       { title: 'Newest movies', items: pool('movie', 'year').slice(0, 24).map(view) },
@@ -639,7 +982,7 @@ const handlers = {
     let l = pool(kind, sort);
     if (group) l = l.filter(i => i.group === group);
     if (genre) l = l.filter(i => ((metaFor(i) || {}).g || []).includes(+genre));
-    if (favourites) l = l.filter(i => user.favourites.includes(i.id));
+    if (favourites) l = l.filter(i => isFav(i.id));
     if (query) {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean);
       l = l.filter(i => words.every(w => i.name.toLowerCase().includes(w)));
@@ -668,22 +1011,38 @@ const handlers = {
     return Object.fromEntries((ids || []).map(id => [id, (guide[id] || []).find(p => p.start <= now && p.stop > now) || null]));
   },
   favourite(id) {
-    const at = user.favourites.indexOf(id);
-    if (at >= 0) user.favourites.splice(at, 1); else user.favourites.unshift(id);
+    const on = !isFav(id);
+    user.fav[id] = { on, at: Date.now() };
     saveUser();
-    return at < 0;
+    syncSoon();
+    return on;
   },
   play(id) {
     const i = byId.get(id);
-    if (!i) return null;
     const p = user.progress[id];
+    const position = p && !p.done ? p.pos : 0;
+    // A downloaded copy plays from this PC, and leaves the provider's connection free.
+    const saved = downloads && downloads.fileOf(id);
+    const savedUrl = saved && relay ? relay.fileUrl(saved) : null;
+    if (!i) {
+      const r = savedUrl && downloads.record(id);
+      return r ? { id, kind: r.kind, name: r.name, show: r.show, showId: r.showId, season: r.season, episode: r.episode, logo: '', fav: isFav(id),
+        url: savedUrl, local: savedUrl, offline: true, position, nextId: null } : null;
+    }
     const next = nextEpisode(i);
+    if (savedUrl) return { ...view(i), url: savedUrl, local: savedUrl, offline: true, position, nextId: next ? next.id : null };
+    if (downloads) downloads.hold(true);
     // Movies and episodes play through the local relay, which rides out a busy provider after a seek.
     const local = relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
-    return { ...view(i), url: i.url, local, position: p && !p.done ? p.pos : 0, nextId: next ? next.id : null };
+    return { ...view(i), url: i.url, local, position, nextId: next ? next.id : null };
+  },
+  // The player closed: downloads carry on, and the new progress is shared.
+  stopped() {
+    if (downloads) downloads.hold(false);
+    syncSoon(1500);
   },
   progress({ id, position, duration }) {
-    const i = byId.get(id);
+    const i = byId.get(id) || (downloads && downloads.record(id));
     if (!i || i.kind === 'live' || !(duration > 0) || !(position >= 0)) return;
     const done = position / duration > 0.93;
     if (position < 10 && !done) return;
@@ -700,20 +1059,33 @@ const handlers = {
   dismiss(id) {
     const i = byId.get(id);
     const ids = i && i.kind === 'series' ? shows.get(i.showId).episodes.map(e => e.id) : [id];
-    ids.forEach(x => delete user.progress[x]);
+    const now = Date.now();
+    ids.forEach(x => { if (user.progress[x]) { delete user.progress[x]; user.gone[x] = now; } });
     saveUser();
+    syncSoon();
   },
-  vlc(id) {
-    const i = byId.get(id);
+  async vlc(id) {
+    const saved = downloads && downloads.fileOf(id);
+    const i = byId.get(id) || (saved && downloads.record(id));
     if (!i) return false;
-    const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
-    const exe = roots.map(r => path.join(r, 'VideoLAN', 'VLC', 'vlc.exe')).find(p => fs.existsSync(p));
+    const exe = await vlcPath();
     if (!exe) return false;
     // Movies and episodes start where you left off.
     const p = user.progress[id];
     const from = i.kind !== 'live' && p && !p.done && p.pos > 5 ? [`--start-time=${Math.floor(p.pos)}`] : [];
-    execFile(exe, ['--http-user-agent', config.userAgent || DEFAULT_UA, ...from, i.url], () => {});
+    const agent = saved ? [] : ['--http-user-agent', config?.userAgent || DEFAULT_UA];
+    execFile(exe, [...agent, ...from, saved || i.url], () => {});
     return true;
+  },
+  vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath }),
+  // Settings: point at vlc.exe by hand.
+  async vlcChoose() {
+    const r = await dialog.showOpenDialog(win, { title: 'Find vlc.exe', properties: ['openFile'], filters: [{ name: 'VLC', extensions: ['exe'] }] });
+    if (r.canceled || !r.filePaths[0]) return { path: await vlcPath(), chosen: !!device.vlcPath };
+    if (!/(^|[\\/])vlc\.exe$/i.test(r.filePaths[0])) throw new Error('Pick vlc.exe. It is in the folder VLC was installed to.');
+    device.vlcPath = r.filePaths[0];
+    saveDevice();
+    return { path: device.vlcPath, chosen: true };
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
   isFullscreen: () => win.isFullScreen(),
@@ -723,6 +1095,7 @@ const handlers = {
   installUpdate() {
     if (update.state !== 'ready') throw new Error('No update is ready yet.');
     saveUser();
+    if (downloads) downloads.flush();
     setImmediate(() => updater.quitAndInstall(true, true));   // silent install, then start again
   },
 };
@@ -774,7 +1147,18 @@ else {
       onState: state => { if (win && !win.isDestroyed()) win.webContents.send('stream', state); },
     });
     r.start().then(() => { relay = r; }, () => { /* no relay: movies play straight from the provider */ });
-    try { user = { ...user, ...JSON.parse(fs.readFileSync(file('user.json'), 'utf8')) }; } catch { /* first run */ }
+    try { device = JSON.parse(fs.readFileSync(file('device.json'), 'utf8')) || {}; } catch { device = {}; }
+    loadProfiles();
+    loadSync();
+    github = createGitHub((url, options) => net.fetch(url, options));
+    downloads = createDownloads({
+      stateFile: file('downloads.json'),
+      folder: downloadsFolder,
+      userAgent: () => config?.userAgent || DEFAULT_UA,
+      lookup: lookupWithFallback,
+      info: id => { const i = byId.get(id); return i ? { url: i.url } : null; },
+      onChange: () => { if (win && !win.isDestroyed()) win.webContents.send('downloads', downloadsView()); },
+    });
     const cached = config && loadSecret('library.bin');
     if (cached) {
       index(cached.items);
@@ -800,6 +1184,12 @@ else {
     startMeta();
     createWindow();
     startUpdates();
+    downloads.start();
+    // Sync shortly after start, every five minutes, and when the window comes back to the front.
+    syncSoon(3000);
+    setInterval(() => syncNow().catch(() => {}), 5 * 60000);
+    win.on('focus', () => { if (currentLink() && Date.now() - syncInfo.at > 60000) syncNow().catch(() => {}); });
   });
   app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { if (downloads) downloads.flush(); });
 }

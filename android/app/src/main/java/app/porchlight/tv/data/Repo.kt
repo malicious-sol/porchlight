@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import app.porchlight.core.Kind
+import app.porchlight.core.Sync
 import app.porchlight.core.Titles
 import app.porchlight.tv.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,7 @@ data class ShowDetails(val show: Card, val episodes: List<Card>, val fav: Boolea
 data class PlayInfo(val id: String, val kind: Kind, val title: String, val subtitle: String, val url: String, val positionMs: Long, val nextId: String?)
 data class Home(val hero: List<Card>, val rows: List<Pair<String, List<Card>>>, val continueWatching: List<Card>)
 data class Summary(val live: Int, val movies: Int, val shows: Int, val loadedAt: Long, val notes: List<String>)
+data class Profile(val id: String, val name: String)
 
 enum class Sort(val label: String) { ADDED("Recently added"), YEAR("Newest first"), AZ("A to Z") }
 
@@ -69,6 +71,9 @@ class Repo(private val store: Db) {
     /** Bumped when the library, favourites, progress or TMDB details change, so screens reload. */
     val version: StateFlow<Long> = _version
     fun bump() { _version.value = _version.value + 1 }
+
+    /** Called after a favourite or a Continue watching removal, so sync can share it soon. */
+    var onUserChange: () -> Unit = {}
 
     private var genreNames: Map<String, Map<Int, String>>? = null
     fun genresChanged() { genreNames = null }
@@ -371,9 +376,14 @@ class Repo(private val store: Db) {
 
     suspend fun toggleFavourite(id: String): Boolean = io {
         val on = !isFavourite(id)
-        if (on) db.insertWithOnConflict("favourites", null, ContentValues().apply { put("id", id); put("at", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
-        else db.delete("favourites", "id = ?", arrayOf(id))
+        val row = ContentValues().apply { put("id", id); put("at", System.currentTimeMillis()) }
+        // A removal is kept (unfav) so other devices learn about it too.
+        store.tx {
+            if (on) { insertWithOnConflict("favourites", null, row, SQLiteDatabase.CONFLICT_REPLACE); delete("unfav", "id = ?", arrayOf(id)) }
+            else { delete("favourites", "id = ?", arrayOf(id)); insertWithOnConflict("unfav", null, row, SQLiteDatabase.CONFLICT_REPLACE) }
+        }
         bump()
+        onUserChange()
         on
     }
 
@@ -403,8 +413,129 @@ class Repo(private val store: Db) {
 
     /** Removes a title (or all of a show's episodes) from Continue watching. */
     suspend fun dismiss(card: Card) = io {
-        if (card.kind == CardKind.EPISODE) db.execSQL("DELETE FROM progress WHERE id IN (SELECT id FROM items WHERE show_id = ?)", arrayOf(card.showId))
-        else db.delete("progress", "id = ?", arrayOf(card.id))
+        val now = System.currentTimeMillis()
+        store.tx {
+            if (card.kind == CardKind.EPISODE) {
+                execSQL("INSERT OR REPLACE INTO gone(id, at) SELECT id, ? FROM progress WHERE id IN (SELECT id FROM items WHERE show_id = ?)", arrayOf<Any>(now, card.showId))
+                execSQL("DELETE FROM progress WHERE id IN (SELECT id FROM items WHERE show_id = ?)", arrayOf(card.showId))
+            } else {
+                execSQL("INSERT OR REPLACE INTO gone(id, at) SELECT id, ? FROM progress WHERE id = ?", arrayOf<Any>(now, card.id))
+                delete("progress", "id = ?", arrayOf(card.id))
+            }
+        }
+        bump()
+        onUserChange()
+    }
+
+    // ---------- profiles ----------
+    // The profile in use keeps its favourites and progress in the usual tables; the others wait in
+    // the stash. Switching moves one set out and the other in.
+
+    fun profilesNow(): List<Profile> =
+        db.rawQuery("SELECT id, name FROM profiles ORDER BY ord", null).mapRows { Profile(it.str(0), it.str(1)) }.ifEmpty { listOf(Profile("main", "Me")) }
+
+    fun currentProfileNow(): String = store.get("profile")?.takeIf { id -> profilesNow().any { it.id == id } } ?: profilesNow().first().id
+
+    suspend fun profiles(): Pair<List<Profile>, String> = io { profilesNow() to currentProfileNow() }
+
+    /** Before the first change, the implicit "Me" profile becomes a real row. */
+    private fun keepProfiles() {
+        val n = db.rawQuery("SELECT COUNT(*) FROM profiles", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        if (n == 0) db.insert("profiles", null, ContentValues().apply { put("id", "main"); put("name", "Me"); put("ord", 0) })
+    }
+
+    suspend fun addProfile(name: String): String = io {
+        keepProfiles()
+        val id = Sync.randomId()
+        val ord = db.rawQuery("SELECT COALESCE(MAX(ord), 0) + 1 FROM profiles", null).use { if (it.moveToFirst()) it.getInt(0) else 1 }
+        db.insert("profiles", null, ContentValues().apply { put("id", id); put("name", name); put("ord", ord) })
+        bump()
+        id
+    }
+
+    suspend fun renameProfile(id: String, name: String) = io {
+        keepProfiles()
+        db.update("profiles", ContentValues().apply { put("name", name) }, "id = ?", arrayOf(id))
+        bump()
+    }
+
+    suspend fun switchProfile(id: String) = io {
+        val from = currentProfileNow()
+        if (from == id || profilesNow().none { it.id == id }) return@io
+        store.tx {
+            execSQL("INSERT INTO stash(profile, kind, id, pos, dur, done, at) SELECT ?, 'p', id, pos, dur, done, at FROM progress", arrayOf(from))
+            execSQL("INSERT INTO stash(profile, kind, id, at) SELECT ?, 'f', id, at FROM favourites", arrayOf(from))
+            execSQL("INSERT INTO stash(profile, kind, id, at) SELECT ?, 'u', id, at FROM unfav", arrayOf(from))
+            execSQL("INSERT INTO stash(profile, kind, id, at) SELECT ?, 'g', id, at FROM gone", arrayOf(from))
+            for (t in listOf("progress", "favourites", "unfav", "gone")) delete(t, null, null)
+            execSQL("INSERT INTO progress(id, pos, dur, done, at) SELECT id, pos, dur, done, at FROM stash WHERE profile = ? AND kind = 'p'", arrayOf(id))
+            execSQL("INSERT INTO favourites(id, at) SELECT id, at FROM stash WHERE profile = ? AND kind = 'f'", arrayOf(id))
+            execSQL("INSERT INTO unfav(id, at) SELECT id, at FROM stash WHERE profile = ? AND kind = 'u'", arrayOf(id))
+            execSQL("INSERT INTO gone(id, at) SELECT id, at FROM stash WHERE profile = ? AND kind = 'g'", arrayOf(id))
+            delete("stash", "profile = ?", arrayOf(id))
+        }
+        store.put("profile", id)
+        bump()
+    }
+
+    /** Removes a profile that is not in use, with its history. */
+    suspend fun removeProfile(id: String) = io {
+        if (id == currentProfileNow()) return@io
+        keepProfiles()
+        store.tx {
+            delete("profiles", "id = ?", arrayOf(id))
+            delete("stash", "profile = ?", arrayOf(id))
+        }
+        bump()
+    }
+
+    // ---------- sync (see app.porchlight.core.Sync) ----------
+
+    /** The profile in use, as sync sees it: seconds, not milliseconds. */
+    fun exportNow(): Sync.State {
+        val s = Sync.State()
+        db.rawQuery("SELECT id, pos, dur, done, at FROM progress", null).use { c ->
+            while (c.moveToNext()) s.progress[c.str(0)] = Sync.Progress(c.long(1) / 1000.0, c.long(2) / 1000.0, c.int(3) == 1, c.long(4))
+        }
+        db.rawQuery("SELECT id, at FROM gone", null).use { c -> while (c.moveToNext()) s.gone[c.str(0)] = c.long(1) }
+        db.rawQuery("SELECT id, at FROM unfav", null).use { c -> while (c.moveToNext()) s.fav[c.str(0)] = Sync.Fav(false, c.long(1)) }
+        db.rawQuery("SELECT id, at FROM favourites", null).use { c ->
+            while (c.moveToNext()) { val old = s.fav[c.str(0)]; if (old == null || c.long(1) >= old.at) s.fav[c.str(0)] = Sync.Fav(true, c.long(1)) }
+        }
+        return s
+    }
+
+    /**
+     * Writes what sync changed (merged, compared with before) without undoing anything newer that
+     * happened meanwhile, like progress saved by the player while sync was talking to GitHub.
+     */
+    fun applyNow(merged: Sync.State, before: Sync.State) {
+        store.tx {
+            for ((id, p) in merged.progress) {
+                if (before.progress[id] == p) continue
+                val cur = rawQuery("SELECT at FROM progress WHERE id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else null }
+                if (cur != null && cur >= p.at) continue
+                insertWithOnConflict("progress", null, ContentValues().apply {
+                    put("id", id); put("pos", (p.pos * 1000).toLong()); put("dur", (p.dur * 1000).toLong()); put("done", if (p.done) 1 else 0); put("at", p.at)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            for ((id, at) in merged.gone) {
+                if (before.gone[id] != at) insertWithOnConflict("gone", null, ContentValues().apply { put("id", id); put("at", at) }, SQLiteDatabase.CONFLICT_REPLACE)
+                delete("progress", "id = ? AND at <= ?", arrayOf(id, at.toString()))
+            }
+            for (id in before.gone.keys - merged.gone.keys) delete("gone", "id = ?", arrayOf(id))
+            for ((id, f) in merged.fav) {
+                if (before.fav[id] == f) continue
+                val on = rawQuery("SELECT at FROM favourites WHERE id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+                val off = rawQuery("SELECT at FROM unfav WHERE id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+                if (maxOf(on, off) >= f.at) continue
+                val row = ContentValues().apply { put("id", id); put("at", f.at) }
+                if (f.on) { insertWithOnConflict("favourites", null, row, SQLiteDatabase.CONFLICT_REPLACE); delete("unfav", "id = ?", arrayOf(id)) }
+                else { delete("favourites", "id = ?", arrayOf(id)); insertWithOnConflict("unfav", null, row, SQLiteDatabase.CONFLICT_REPLACE) }
+            }
+            // Old removals dropped by Sync.prune.
+            for (id in before.fav.keys - merged.fav.keys) delete("unfav", "id = ?", arrayOf(id))
+        }
         bump()
     }
 
@@ -437,7 +568,7 @@ class Repo(private val store: Db) {
     /** Forget my login: the library, favourites, progress and TMDB details all go. */
     suspend fun clearAll() = io {
         store.tx {
-            for (t in listOf("items", "shows", "meta", "genres", "trending", "favourites", "progress", "kv")) delete(t, null, null)
+            for (t in listOf("items", "shows", "meta", "genres", "trending", "favourites", "progress", "kv", "unfav", "gone", "profiles", "stash")) delete(t, null, null)
         }
         genresChanged()
         bump()

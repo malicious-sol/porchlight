@@ -13,6 +13,9 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// replaceChildren that takes lists and skips empty parts, like el().
+const fill = (node, ...children) => node.replaceChildren(...children.flat(3).filter(c => c !== null && c !== undefined && c !== false));
+
 let toastTimer;
 function toast(message) {
   $('#toast').textContent = message;
@@ -39,6 +42,9 @@ const ICONS = {
   play: ['M7 4v16l13-8z', true],
   star: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z'],
   starOn: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z', true],
+  downloads: ['M12 4v11M7 10l5 5 5-5M5 20h14'],
+  download: ['M12 4v11M7 10l5 5 5-5M5 20h14'],
+  check: ['M5 12.5l4.5 4.5L19 7'],
 };
 function icon(name) {
   const SVG = 'http://www.w3.org/2000/svg';
@@ -54,7 +60,7 @@ function icon(name) {
 }
 
 function art(item, className) {
-  const initials = item.name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  const initials = cleanName(item.name).split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
   const box = el('div', { className, 'data-id': item.id }, el('span', { className: 'initials' }, initials));
   if (item.logo) box.append(picture(item.logo));
   return box;
@@ -167,8 +173,9 @@ async function go(name) {
   detail = null;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.page === name));
   const summary = await api.summary();
-  if (!summary.configured && name !== 'settings') return go('settings');
-  current = { home: homePage, live: livePage, movie: () => gridPage('movie', 'Movies'), show: () => gridPage('show', 'Shows'), search: searchPage, settings: settingsPage }[name];
+  // With nothing set up, only Settings and anything already downloaded can open.
+  if (!summary.configured && name !== 'settings' && name !== 'downloads') return go('settings');
+  current = { home: homePage, live: livePage, movie: () => gridPage('movie', 'Movies'), show: () => gridPage('show', 'Shows'), search: searchPage, downloads: downloadsPage, settings: settingsPage }[name];
   await current();
 }
 
@@ -429,7 +436,7 @@ async function detailsPage(id) {
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page detail' },
     el('button', { className: 'back', onclick: closeDetail }, '← Back'),
     hero(d, [el('button', { className: 'primary', onclick: () => play(d.id) }, d.resumeAt ? 'Resume' : 'Play'),
-      d.resumeAt ? el('button', { onclick: () => play(d.id, { fromStart: true }) }, 'Start from beginning') : null, fav], { poster: true }),
+      d.resumeAt ? el('button', { onclick: () => play(d.id, { fromStart: true }) }, 'Start from beginning') : null, fav, downloadButton(d)], { poster: true }),
     d.progress ? el('div', { className: 'resume' }, bar(d.progress)) : null)));
   if (!d.backdrop) wantDetails([d]);
 }
@@ -450,10 +457,16 @@ async function showPage(id, season) {
     hero(show, [next ? el('button', { className: 'primary', onclick: () => play(next.id) }, started ? `Resume ${episodeCode(next)}` : 'Play') : null,
       next && next.resumeAt ? el('button', { title: `Play ${episodeCode(next)} from the beginning`, onclick: () => play(next.id, { fromStart: true }) }, `Restart ${episodeCode(next)}`) : null,
       fav], { poster: true }),
-    el('div', { className: 'tabs' }, seasons.map(s => el('button', { className: s === active ? 'on' : '', onclick: () => showPage(id, s) }, `Season ${s}`))),
-    show.episodes.filter(e => e.season === active).map(e => el('button', { className: 'episode', onclick: () => play(e.id) },
-      el('b', {}, e.episode ? `E${e.episode}` : '▶'), el('span', {}, e.name),
-      e.progress ? el('div', { className: 'meter' }, bar(e.progress)) : null)))));
+    el('div', { className: 'tabs' }, seasons.map(s => el('button', { className: s === active ? 'on' : '', onclick: () => showPage(id, s) }, `Season ${s}`)),
+      el('button', { className: 'seasonDl', title: `Download every episode of season ${active}`, onclick: async () => {
+        const n = await api.downloadSeason({ showId: id, season: active });
+        toast(n ? `Added ${n} episode${n === 1 ? '' : 's'} to Downloads.` : 'Those episodes are already in Downloads.');
+      } }, icon('download'), `Download season ${active}`)),
+    show.episodes.filter(e => e.season === active).map(e => el('div', { className: 'epRow' },
+      el('button', { className: 'episode', onclick: () => play(e.id) },
+        el('b', {}, e.episode ? `E${e.episode}` : '▶'), el('span', {}, e.name),
+        e.progress ? el('div', { className: 'meter' }, bar(e.progress)) : null),
+      downloadButton(e, true))))));
   if (!show.backdrop) wantDetails([show]);
 }
 
@@ -498,7 +511,7 @@ function showUpdate(u) {
   bar.hidden = u.state !== 'ready';
   if (u.state === 'ready') bar.replaceChildren(el('div', {}, `Version ${u.next} is ready.`), restartButton());
   const box = $('#updateBox');
-  if (box) box.replaceChildren(
+  if (box) fill(box, 
     el('p', {}, `Porchlight ${u.version}`), el('p', { className: 'dim' }, updateLine(u)),
     el('div', { className: 'actions' },
       u.state === 'ready' ? restartButton() : ['idle', 'current', 'error'].includes(u.state)
@@ -581,6 +594,9 @@ async function settingsPage() {
     form, status,
     s.hasUrl ? el('div', {}, el('h2', {}, 'Posters and details'), tmdbForm, tmdbStatus,
       el('p', { className: 'small dim' }, 'This product uses the TMDB API but is not endorsed or certified by TMDB.')) : null,
+    el('h2', {}, 'Profiles'), profilesBox(),
+    el('h2', {}, 'Sync with your other devices'), syncBox(),
+    el('h2', {}, 'VLC'), vlcBox(),
     el('h2', {}, 'Updates'), el('div', { id: 'updateBox', className: 'form' }),
     summary.loadedAt ? el('div', {},
       el('h2', {}, 'Library'),
@@ -590,6 +606,297 @@ async function settingsPage() {
       summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes when you open Live TV, at most every 12 hours.`)
         : null) : null)));
   showUpdate(await api.updateStatus());
+}
+
+// ---------- downloads ----------
+const size = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
+const waitFor = s => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`);
+
+// The Download button on a movie page (small: the one beside an episode). It turns into the
+// download's progress, and opens Downloads once there is one.
+function downloadButton(item, small = false) {
+  const b = el('button', { className: small ? 'dlButton' : 'dlAction', 'data-dl': item.id, onclick: async e => {
+    e.stopPropagation();
+    const d = item.download;
+    if (d && d.state !== 'failed') return go('downloads');
+    await api.download(item.id);
+    item.download = { state: 'queued', percent: 0 };
+    paintDownload(b, item.download);
+    toast(item.kind === 'series' ? `${episodeCode(item)} was added to Downloads.` : `${cleanName(item.name)} was added to Downloads.`);
+  } });
+  paintDownload(b, item.download);
+  return b;
+}
+
+function paintDownload(b, d) {
+  const small = b.classList.contains('dlButton');
+  const words = !d ? 'Download' : { queued: 'Waiting to download', running: `Downloading ${d.percent}%`, paused: 'Download paused',
+    done: 'Downloaded', failed: 'Download failed (try again)' }[d.state] || 'Download';
+  b.title = small ? `${words}${d && d.state !== 'failed' ? ' (open Downloads)' : ''}` : '';
+  b.classList.toggle('done', !!d && d.state === 'done');
+  if (small && d && d.state === 'running') b.replaceChildren(el('span', { className: 'pct' }, `${d.percent}%`));
+  else b.replaceChildren(icon(d && d.state === 'done' ? 'check' : 'download'), small ? '' : words);
+}
+
+function paintBadge(d) {
+  const n = d.list.filter(x => x.state === 'queued' || x.state === 'running').length;
+  $('#dlBadge').hidden = !n;
+  $('#dlBadge').textContent = n > 9 ? '9+' : String(n);
+}
+
+let downloadsBox = null, downloadsShape = '';
+const armed = new Set();          // downloads whose Cancel or Delete was clicked once
+
+api.onDownloads(d => {
+  paintBadge(d);
+  const byId = new Map(d.list.map(x => [x.id, x]));
+  for (const b of document.querySelectorAll('[data-dl]')) {
+    const x = byId.get(b.dataset.dl);
+    paintDownload(b, x ? { state: x.state, percent: x.total ? Math.min(99, Math.floor(x.bytes * 100 / x.total)) : 0 } : null);
+  }
+  if (page === 'downloads' && downloadsBox && document.contains(downloadsBox)) drawDownloads(d);
+});
+
+async function downloadsPage() {
+  downloadsBox = el('div', { className: 'page' });
+  downloadsShape = '';
+  screen(el('div', { className: 'scroll' }, downloadsBox));
+  drawDownloads(await api.downloads());
+}
+
+function downloadLine(x) {
+  if (x.state === 'running') {
+    return [x.total ? `${size(x.bytes)} of ${size(x.total)}` : size(x.bytes), x.speed ? `${size(x.speed)}/s` : '', x.left != null ? `about ${waitFor(x.left)} left` : '']
+      .filter(Boolean).join('  ·  ');
+  }
+  if (x.state === 'queued') return x.held ? 'Paused while something plays from your provider. It carries on when you close the player.' : x.waiting || 'Waiting its turn';
+  if (x.state === 'paused') return `Paused${x.bytes ? ` at ${size(x.bytes)}${x.total ? ` of ${size(x.total)}` : ''}` : ''}`;
+  if (x.state === 'failed') return x.error || 'Could not download this.';
+  return [size(x.total || x.bytes), x.progress ? (x.resumeAt ? `${Math.round(x.progress * 100)}% watched` : 'Watched') : ''].filter(Boolean).join('  ·  ');
+}
+
+// The whole list is drawn again when something starts, stops or fails; in between only the numbers change.
+function drawDownloads(d) {
+  const box = downloadsBox;
+  const shape = JSON.stringify([d.folder, d.list.map(x => [x.id, x.state, x.held, x.error, x.waiting, x.progress]), [...armed]]);
+  if (shape === downloadsShape) {
+    for (const x of d.list) {
+      const row = box.querySelector(`.dl[data-id="${CSS.escape(x.id)}"]`);
+      if (!row) continue;
+      row.querySelector('.sub').textContent = downloadLine(x);
+      const p = row.querySelector('progress');
+      if (p && x.total) p.value = x.bytes / x.total;
+    }
+    const free = box.querySelector('.free');
+    if (free && d.free != null) free.textContent = `${size(d.free)} free`;
+    return;
+  }
+  downloadsShape = shape;
+  const twice = (x, label, again, act) => el('button', { onclick: () => {
+    if (!armed.has(x.id)) { armed.add(x.id); return drawDownloads(d); }
+    armed.delete(x.id);
+    act();
+  } }, armed.has(x.id) ? again : label);
+  const row = x => {
+    const title = x.kind === 'series' ? `${cleanName(x.show)}  ·  ${episodeCode(x)}` : `${cleanName(x.name)}${x.year ? ` (${x.year})` : ''}`;
+    const thumb = el('div', { className: 'thumb', title: x.state === 'done' ? `Play ${title}` : '', onclick: () => { if (x.state === 'done') play(x.id); } },
+      el('span', { className: 'initials' }, cleanName(x.kind === 'series' ? x.show : x.name).split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase()), x.poster ? picture(x.poster) : null);
+    const actions = {
+      running: [el('button', { onclick: () => api.downloadPause(x.id) }, 'Pause'), twice(x, 'Cancel', 'Click again to cancel', () => api.downloadRemove(x.id))],
+      queued: [el('button', { onclick: () => api.downloadPause(x.id) }, 'Pause'), twice(x, 'Cancel', 'Click again to cancel', () => api.downloadRemove(x.id))],
+      paused: [el('button', { onclick: () => api.downloadResume(x.id) }, 'Resume'), twice(x, 'Cancel', 'Click again to cancel', () => api.downloadRemove(x.id))],
+      failed: [el('button', { onclick: () => api.downloadResume(x.id) }, 'Try again'), el('button', { onclick: () => api.downloadRemove(x.id) }, 'Remove')],
+      done: [el('button', { className: 'primary', onclick: () => play(x.id) }, x.resumeAt ? 'Resume' : 'Play'),
+        el('button', { onclick: () => api.showDownload(x.id) }, 'Show file'),
+        twice(x, 'Delete', 'Click again to delete the file', () => api.downloadRemove(x.id))],
+    }[x.state] || [];
+    return el('div', { className: 'dl' + (x.state === 'done' ? ' done' : ''), 'data-id': x.id }, thumb,
+      el('div', { className: 'info' }, el('div', { className: 'name' }, title),
+        x.state !== 'done' && x.state !== 'failed' ? bar(x.total ? x.bytes / x.total : 0) : x.progress ? bar(x.progress) : null,
+        el('div', { className: 'sub' + (x.state === 'failed' ? ' err' : '') }, downloadLine(x))),
+      el('div', { className: 'actions' }, actions));
+  };
+  const busy = d.list.filter(x => x.state !== 'done'), done = d.list.filter(x => x.state === 'done').sort((a, b) => b.doneAt - a.doneAt);
+  fill(box, 
+    el('h1', {}, 'Downloads'),
+    el('div', { className: 'dlBar' },
+      el('span', { className: 'dim' }, `Saved in ${d.folder}`, d.free != null ? el('span', {}, '  ·  ', el('span', { className: 'free' }, `${size(d.free)} free`)) : ''),
+      el('button', { onclick: () => api.openDownloads() }, 'Open folder'),
+      el('button', { onclick: async () => drawDownloads(await api.downloadFolder()) }, 'Change folder')),
+    el('p', { className: 'small dim' }, 'One download runs at a time, and it waits while you watch something from your provider (most allow one connection at a time).'),
+    busy.length ? [el('h2', {}, 'Downloading'), el('div', { className: 'dlList' }, busy.map(row))] : null,
+    el('h2', {}, 'Ready to watch, even offline'),
+    done.length ? el('div', { className: 'dlList' }, done.map(row))
+      : el('p', { className: 'dim' }, 'Nothing yet. Use Download on a movie\'s page, or the download button beside an episode.'));
+}
+
+// ---------- profiles ----------
+const FACES = ['#f2a93b', '#7cc4a4', '#e98a7a', '#8fb3f0', '#c9a2e6', '#e6cf74', '#7fcfd9', '#f0a3c4'];
+const faceColour = name => FACES[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % FACES.length];
+const avatar = (name, className = 'avatar') => el('span', { className, style: `background:${faceColour(name)}` }, (name.trim()[0] || '?').toUpperCase());
+
+function paintProfile(p) {
+  const b = $('#profileButton');
+  const me = p.list.find(x => x.id === p.current);
+  b.hidden = p.list.length < 2 || !me;
+  if (me) b.replaceChildren(avatar(me.name), el('span', { className: 'label' }, me.name));
+  b.title = me ? `${me.name} (switch profile)` : 'Switch profile';
+}
+
+async function whoIsWatching() {
+  const p = await api.profiles();
+  const box = $('#picker');
+  const pick = async id => {
+    paintProfile(await api.switchProfile(id));
+    box.hidden = true;
+    go(page === 'settings' ? 'settings' : page === 'downloads' ? 'downloads' : 'home');
+  };
+  fill(box, 
+    el('h1', {}, "Who's watching?"),
+    el('div', { className: 'people' }, p.list.map(x => el('button', { className: 'person', onclick: () => pick(x.id) }, avatar(x.name, 'face'), el('span', {}, x.name)))),
+    el('button', { onclick: () => { box.hidden = true; go('settings'); } }, 'Manage profiles'));
+  box.hidden = false;
+  box.querySelector('.person').focus();
+}
+$('#profileButton').onclick = whoIsWatching;
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#picker').hidden) $('#picker').hidden = true; });
+
+function profilesBox() {
+  const box = el('div', { className: 'form' });
+  let editing = null;
+  async function draw(p) {
+    p = p || await api.profiles();
+    paintProfile(p);
+    const name = el('input', { placeholder: 'Name', maxLength: 30 });
+    fill(box, 
+      el('p', { className: 'dim' }, 'Each person gets their own Continue watching and favourites. With two or more profiles, Porchlight asks who is watching when it starts.'),
+      p.list.map(x => {
+        if (editing === x.id) {
+          const input = el('input', { value: x.name, maxLength: 30 });
+          const save = async () => { editing = null; draw(await api.renameProfile({ id: x.id, name: input.value })); };
+          input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+          setTimeout(() => input.focus());
+          return el('div', { className: 'profileRow' }, avatar(x.name), input, el('button', { className: 'primary', onclick: save }, 'Save'),
+            el('button', { onclick: () => { editing = null; draw(p); } }, 'Cancel'));
+        }
+        const remove = el('button', { onclick: async () => {
+          if (!remove.dataset.armed) { remove.dataset.armed = '1'; remove.textContent = `Click again to remove ${x.name} and their history`; return; }
+          draw(await api.removeProfile(x.id));
+        } }, 'Remove');
+        return el('div', { className: 'profileRow' }, avatar(x.name),
+          el('div', { className: 'who' }, el('div', {}, x.name, x.id === p.current ? el('span', { className: 'dim' }, '  (watching now)') : ''),
+            el('div', { className: 'small dim' }, x.synced ? `Synced as ${x.synced}` : 'Not synced')),
+          x.id !== p.current ? el('button', { onclick: async () => { paintProfile(await api.switchProfile(x.id)); go('settings'); } }, 'Switch to') : null,
+          el('button', { onclick: () => { editing = x.id; draw(p); } }, 'Rename'),
+          p.list.length > 1 ? remove : null);
+      }),
+      el('form', { className: 'actions', onsubmit: async e => {
+        e.preventDefault();
+        try { draw(await api.addProfile(name.value)); } catch (err) { toast(err.message); }
+      } }, name, el('button', { type: 'submit' }, 'Add a profile')));
+  }
+  draw();
+  return box;
+}
+
+// ---------- sync ----------
+const syncWhen = s => (s.busy ? 'Syncing now…' : s.at ? `Last synced ${clock(s.at)}.` : 'Not synced yet.');
+
+function syncBox() {
+  const box = el('div', { className: 'form', id: 'syncBox' });
+  let shown = null;          // a code to show: { title, code }
+  async function draw(s) {
+    s = s || await api.syncStatus();
+    if (!box.isConnected && box.dataset.drawn) return;
+    box.dataset.drawn = '1';
+    const status = el('p', { className: 'small' });
+    const busy = async work => {
+      try { status.className = 'small dim'; status.textContent = 'Working…'; await work(); }
+      catch (e) { status.className = 'small err'; status.textContent = e.message; }
+    };
+    const codeBox = () => shown && [el('p', { className: 'small' }, shown.title), el('div', { className: 'code' }, shown.code),
+      el('div', { className: 'actions' }, el('button', { className: 'primary', onclick: () => { api.copy(shown.code); toast('Copied.'); } }, 'Copy code'),
+        el('button', { onclick: () => { shown = null; draw(s); } }, 'Hide'))];
+    if (!s.canSave) {
+      return fill(box, el('p', { className: 'dim' }, 'This PC cannot keep a sync code encrypted, so sync is not available here.'));
+    }
+    if (s.linked) {
+      const people = s.owner ? s.people.filter(x => x.person !== s.person) : [];
+      const name = el('input', { placeholder: 'Their name, like Dad', maxLength: 30 });
+      return fill(box, 
+        el('p', {}, el('span', { className: 'ok' }, '● '), `This profile is synced as ${s.name}. `, el('span', { className: 'dim' }, syncWhen(s))),
+        s.error ? el('p', { className: 'small err' }, s.error) : null,
+        el('div', { className: 'actions' },
+          el('button', { onclick: () => busy(async () => draw(await api.syncNow())) }, 'Sync now'),
+          el('button', { onclick: async () => { shown = { title: `${s.name}'s code. Paste it into Porchlight on your other PCs or TVs (on the TV, use the phone page in Settings).`, code: await api.syncCode() }; draw(s); } }, 'Show my code'),
+          el('button', { onclick: async e => {
+            if (!e.target.dataset.armed) { e.target.dataset.armed = '1'; e.target.textContent = 'Click again to stop syncing this profile'; return; }
+            draw(await api.syncUnlink());
+          } }, 'Stop syncing')),
+        codeBox(),
+        s.owner ? [
+          el('h2', {}, 'Codes for your household'),
+          el('p', { className: 'small dim' }, `Everyone gets their own code, and nobody can read anyone else's history. Sync files are kept in ${s.owner.repo}.`),
+          people.map(x => el('div', { className: 'profileRow' }, avatar(x.name), el('div', { className: 'who' }, x.name),
+            el('button', { onclick: async () => { shown = { title: `${x.name}'s code. Send it to them: they paste it in Porchlight's Settings, under Sync.`, code: await api.syncCode(x.person) }; draw(s); } }, 'Show code'))),
+          el('form', { className: 'actions', onsubmit: e => {
+            e.preventDefault();
+            busy(async () => {
+              const code = await api.syncMakeCode(name.value);
+              shown = { title: `${name.value.trim()}'s code. Send it to them: they paste it in Porchlight's Settings, under Sync. Keep it private, like a password.`, code };
+              draw(await api.syncStatus());
+            });
+          } }, name, el('button', { type: 'submit' }, 'Make a code for someone')),
+        ] : null,
+        status);
+    }
+    // Not synced yet: paste a code, or set sync up for everyone.
+    const code = el('textarea', { placeholder: 'PL1-…', spellcheck: false });
+    const token = el('input', { type: 'password', placeholder: 'github_pat_…' });
+    const repo = el('input', { value: 'porchlight-sync' });
+    const me = el('input', { placeholder: 'Like Mason', maxLength: 30 });
+    api.profiles().then(p => { const x = p.list.find(y => y.id === p.current); if (x && x.name !== 'Me') me.value = x.name; });
+    fill(box, 
+      el('p', { className: 'dim' }, 'Keep Continue watching and favourites the same on your PCs and TVs. Each person syncs with their own code.'),
+      el('form', { onsubmit: e => {
+        e.preventDefault();
+        busy(async () => { const r = await api.syncLink(code.value); paintProfile(r.profiles); draw(r); toast(`Synced as ${r.name}.`); });
+      } }, el('label', {}, 'Got a sync code? Paste it here'), code, el('div', { className: 'actions' }, el('button', { className: 'primary', type: 'submit' }, 'Start syncing'))),
+      s.error ? el('p', { className: 'small err' }, s.error) : null,
+      status,
+      el('details', { className: 'setup' }, el('summary', {}, 'Set up sync for your household (one person does this once)'),
+        el('ol', { className: 'steps' },
+          el('li', {}, 'On GitHub, create a ', el('b', {}, 'private'), ' repository called porchlight-sync. ',
+            el('button', { type: 'button', onclick: () => api.openLink('new-repo') }, 'Open GitHub')),
+          el('li', {}, 'Make a fine-grained token: Repository access ', el('b', {}, 'Only select repositories'), ' (pick porchlight-sync), Permissions ',
+            el('b', {}, 'Contents: Read and write'), ', Expiration ', el('b', {}, 'No expiration'), '. ',
+            el('button', { type: 'button', onclick: () => api.openLink('new-token') }, 'Make a token')),
+          el('li', {}, 'Paste the token here. It only reaches that one repository, and it is stored encrypted.')),
+        el('form', { onsubmit: e => {
+          e.preventDefault();
+          busy(async () => { const r = await api.syncSetup({ token: token.value, repo: repo.value, name: me.value }); token.value = ''; draw(r); paintProfile(await api.profiles()); });
+        } }, el('label', {}, 'Your name'), me, el('label', {}, 'GitHub token'), token, el('label', {}, 'Repository'), repo,
+          el('div', { className: 'actions' }, el('button', { className: 'primary', type: 'submit' }, 'Set up sync')))));
+  }
+  draw();
+  box.redraw = draw;
+  return box;
+}
+
+api.onSync(s => { const box = $('#syncBox'); if (box && box.redraw && !box.querySelector('input:focus, textarea:focus')) box.redraw(s); });
+// Another device's changes arrived: Home redraws (not while you are watching or reading a page).
+api.onSynced(() => { if ($('#player').hidden && page === 'home' && !detail && $('#picker').hidden) current(); });
+
+// ---------- VLC ----------
+function vlcBox() {
+  const box = el('div', { className: 'form' });
+  const draw = s => fill(box, 
+    el('p', { className: 'dim' }, s.path ? `Open in VLC uses ${s.path}` : 'VLC was not found on this PC. Install it, or show Porchlight where vlc.exe is.'),
+    el('div', { className: 'actions' },
+      el('button', { onclick: async () => { try { draw(await api.vlcChoose()); } catch (e) { toast(e.message); } } }, s.path ? 'Use a different vlc.exe' : 'Find vlc.exe…'),
+      s.path ? null : el('button', { onclick: () => api.openLink('vlc') }, 'Get VLC')));
+  api.vlcStatus().then(draw);
+  return box;
 }
 
 // ---------- player ----------
@@ -610,7 +917,7 @@ let lastBusy = '';             // the last reason the provider gave, for the mes
 
 function note(text, ...buttons) {
   const box = $('#playerNote');
-  box.replaceChildren(...(text ? [el('p', {}, text)] : []), ...(text && buttons.length ? [el('div', { className: 'actions' }, buttons)] : []));
+  fill(box, ...(text ? [el('p', {}, text)] : []), ...(text && buttons.length ? [el('div', { className: 'actions' }, buttons)] : []));
   box.hidden = !text;
   updateSpinner();
 }
@@ -813,6 +1120,7 @@ async function closePlayer() {
   playing = null;
   session = null;
   stopEngine();
+  api.stopped();
   reconnecting = '';
   note('');
   $('#startOver').hidden = true;
@@ -835,8 +1143,10 @@ async function openInVlc() {
   if (await api.vlc(item.id)) {
     note('Playing in VLC.', el('button', { onclick: () => begin(item) }, 'Play here instead'));
   } else {
-    toast('VLC was not found. Install it from videolan.org and try again.');
-    begin(item);
+    note('Porchlight could not find VLC on this PC. If it is installed, show Porchlight where vlc.exe is.',
+      el('button', { className: 'primary', onclick: async () => { if ((await api.vlcChoose()).path) openInVlc(); } }, 'Find vlc.exe…'),
+      el('button', { onclick: () => api.openLink('vlc') }, 'Get VLC'),
+      el('button', { onclick: () => begin(item) }, 'Play here instead'));
   }
 }
 
@@ -922,3 +1232,6 @@ $('#sidebarToggle').onclick = () => {
 api.prefs().then(p => setSidebar(p.sidebar === 'icons'));
 go('home');
 api.updateStatus().then(showUpdate);
+api.downloads().then(paintBadge);
+// More than one person uses this PC: ask who is watching.
+api.profiles().then(p => { paintProfile(p); if (p.list.length > 1) whoIsWatching(); });

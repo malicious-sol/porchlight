@@ -155,3 +155,62 @@ class TmdbTest {
         assertEquals("tv:theshow:0", Tmdb.key("tv", "The Show"))
     }
 }
+
+// The desktop app (src/sync-core.js, test/sync.test.js) made these with a made-up token and key.
+class SyncTest {
+    private val key = B64.encode(ByteArray(32) { 7 }, url = true)
+    private val desktopCode = "PL1-MQpzb21lb25lL3BvcmNobGlnaHQtc3luYwpnaXRodWJfcGF0X1RFU1QKYTFiMmMzZDRlNWY2CkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MKRGFk"
+    private val desktopFile = "79zs0pGAqdSUxMgnf0cwtohYqXRU3FttncHV6nPHoM/OAFv75do3MM7UYm7DTunOK44wdeMxantsWgqeISBL07uuChcz5wpgqpK7eehxau4G+MxNhkEpw+pkZ69ZsBWI1iJcuxwcTddstwEjSoNE8U68rg0UnPKNqOlq2wZz6s1HTdPjoSURnSzthFT++79tYFO0qBmT9GweFW+3riB2h8TM93Xuf4ePrLcOZ/V2dPmbvJSbWkL0K87djcDe4WBbfyoq46S8+ljUbTnYyW9z"
+
+    @Test fun readsTheDesktopsCode() {
+        val l = Sync.readCode(desktopCode)
+        assertEquals(Sync.Link("someone/porchlight-sync", "github_pat_TEST", "a1b2c3d4e5f6", key, "Dad"), l)
+        assertEquals(desktopCode, Sync.makeCode(l))
+        assertTrue(runCatching { Sync.readCode("hello") }.isFailure)
+        assertTrue(runCatching { Sync.readCode(desktopCode.take(40)) }.isFailure)
+    }
+
+    @Test fun readsTheDesktopsFile() {
+        val s = Sync.fromFile(Sync.decrypt(key, B64.decode(desktopFile)))
+        assertEquals(Sync.Progress(612.5, 5400.0, false, 1796000000000), s.progress["a1"])
+        assertEquals(1796000001000, s.gone["b2"])
+        assertEquals(Sync.Fav(true, 1796000002000), s.fav["c3"])
+        assertEquals(Sync.Fav(false, 1796000003000), s.fav["d4"])
+    }
+
+    @Test fun roundTripAndWrongKey() {
+        val s = Sync.State()
+        s.progress["x"] = Sync.Progress(10.04, 99.96, true, 5)
+        s.fav["y"] = Sync.Fav(true, 6)
+        val box = Sync.encrypt(key, Sync.toFile(s, "tv"))
+        val back = Sync.fromFile(Sync.decrypt(key, box))
+        assertEquals(Sync.Progress(10.0, 100.0, true, 5), back.progress["x"])
+        assertEquals(Sync.Fav(true, 6), back.fav["y"])
+        assertTrue(runCatching { Sync.decrypt(B64.encode(ByteArray(32) { 8 }, url = true), box) }.isFailure)
+        assertEquals("aGk=", B64.encode("hi".toByteArray()))
+        assertEquals("hi", String(B64.decode("aG\nk=")))
+    }
+
+    @Test fun newestChangeWins() {
+        val local = Sync.State()
+        local.progress["a"] = Sync.Progress(100.0, 1000.0, false, 10)
+        local.progress["b"] = Sync.Progress(100.0, 1000.0, false, 50)
+        local.fav["f"] = Sync.Fav(true, 30)
+        val remote = Sync.State()
+        remote.gone["a"] = 20
+        remote.gone["b"] = 40
+        remote.progress["c"] = Sync.Progress(5.0, 50.0, false, 7)
+        remote.fav["f"] = Sync.Fav(false, 20)
+        remote.fav["g"] = Sync.Fav(true, 1)
+        assertTrue(Sync.merge(local, remote))
+        assertNull(local.progress["a"])
+        assertEquals(100.0, local.progress["b"]!!.pos)
+        assertEquals(5.0, local.progress["c"]!!.pos)
+        assertEquals(Sync.Fav(true, 30), local.fav["f"])
+        assertEquals(Sync.Fav(true, 1), local.fav["g"])
+        assertTrue(!Sync.merge(local, remote))
+        val before = Sync.fingerprint(local)
+        local.fav["g"] = Sync.Fav(false, 2)
+        assertNotEquals(before, Sync.fingerprint(local))
+    }
+}

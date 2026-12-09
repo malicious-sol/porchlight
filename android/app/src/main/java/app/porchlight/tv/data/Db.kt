@@ -10,8 +10,12 @@ import android.database.sqlite.SQLiteOpenHelper
  * One SQLite database in the app's private storage. The library tables (items, shows) are rebuilt
  * beside the old ones and swapped in at the end of a refresh. TMDB details, favourites and progress
  * live in their own tables and survive refreshes.
+ *
+ * Version 2 (TV 1.1.0) adds what sync and profiles need: removed favourites (unfav), titles removed
+ * from Continue watching (gone), the profiles, and the stash, where the favourites and progress of
+ * the profiles not in use wait until someone switches to them.
  */
-class Db(context: Context) : SQLiteOpenHelper(context, "porchlight.db", null, 1) {
+class Db(context: Context) : SQLiteOpenHelper(context, "porchlight.db", null, 2) {
     init { setWriteAheadLoggingEnabled(true) }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -23,9 +27,20 @@ class Db(context: Context) : SQLiteOpenHelper(context, "porchlight.db", null, 1)
         db.execSQL("CREATE TABLE favourites(id TEXT PRIMARY KEY, at INTEGER)")
         db.execSQL("CREATE TABLE progress(id TEXT PRIMARY KEY, pos INTEGER, dur INTEGER, done INTEGER, at INTEGER)")
         db.execSQL("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)")
+        createSyncTables(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createSyncTables(db)
+    }
+
+    private fun createSyncTables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS unfav(id TEXT PRIMARY KEY, at INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS gone(id TEXT PRIMARY KEY, at INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, name TEXT, ord INTEGER)")
+        // kind: p progress, f favourite, u removed favourite, g removed from Continue watching.
+        db.execSQL("CREATE TABLE IF NOT EXISTS stash(profile TEXT, kind TEXT, id TEXT, pos INTEGER, dur INTEGER, done INTEGER, at INTEGER)")
+    }
 
     val db: SQLiteDatabase get() = writableDatabase
 

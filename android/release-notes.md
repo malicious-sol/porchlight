@@ -5,6 +5,15 @@ Porchlight for Google TV and Fire TV.
 (full steps in [android/README.md](https://github.com/malicious-sol/porchlight/blob/main/android/README.md)).
 Once installed, Porchlight finds new versions by itself: Settings > Updates.
 
+**1.1.0**
+- Sync with the Windows app: Continue watching, finished episodes and favourites follow you
+  between your PC and your TV. Set it up once on the PC (Settings > Sync), then send the code
+  from your phone with the setup page in Settings on the TV.
+- Profiles: everyone at home can have their own Continue watching and favourites. With two or
+  more, Porchlight asks "Who's watching?" when it starts. Add, rename and switch in Settings.
+- A sync code for someone already on this TV switches to their profile; a code for someone new
+  makes a profile for them.
+
 **1.0.0**
 - First version: Home with a rotating picture of what you were watching and what is trending,
   Continue watching, Favourites, trending, newest and genre rows, like the Windows app.

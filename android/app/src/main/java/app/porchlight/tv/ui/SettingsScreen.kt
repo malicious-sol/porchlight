@@ -60,6 +60,7 @@ import app.porchlight.tv.SettingsInput
 import app.porchlight.tv.data.LoadState
 import app.porchlight.tv.data.Meta
 import app.porchlight.tv.data.Summary
+import app.porchlight.tv.data.SyncEngine
 import app.porchlight.tv.data.Updater
 import app.porchlight.tv.setup.PhoneSetup
 import com.google.zxing.BarcodeFormat
@@ -73,7 +74,18 @@ import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
 
-private class Edit(val title: String, val help: String, val initial: String, val secret: Boolean, val save: (String) -> SettingsInput)
+/**
+ * One box to type in. save (the trailing lambda): a playlist setting; run: anything else, which
+ * returns a line for the screen.
+ */
+private class Edit(
+    val title: String,
+    val help: String,
+    val initial: String,
+    val secret: Boolean,
+    val run: (suspend (String) -> String?)? = null,
+    val save: ((String) -> SettingsInput)? = null,
+)
 
 @Composable
 fun SettingsScreen(graph: Graph, welcome: Boolean) {
@@ -91,6 +103,10 @@ fun SettingsScreen(graph: Graph, welcome: Boolean) {
     var counts by remember { mutableStateOf<List<Int>?>(null) }
     var armed by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
+    val people by graph.people.collectAsState()
+    val syncState by graph.sync.status.collectAsState()
+    var removeArmed by remember { mutableStateOf<String?>(null) }
+    var unlinkArmed by remember { mutableStateOf(false) }
 
     LaunchedEffect(version) { summary = graph.repo.summary() }
     LaunchedEffect(Unit) {
@@ -176,6 +192,52 @@ fun SettingsScreen(graph: Graph, welcome: Boolean) {
             }
             if (load is LoadState.Failed && !loading) item { Text((load as LoadState.Failed).message, color = Color(0xFFFFB4A2), fontSize = 14.sp) }
             if (c != null) {
+                val p = people
+                item { Section("Profiles") }
+                item { Dim("Everyone at home can have their own Continue watching and favourites. With two or more profiles, Porchlight asks who's watching when it starts.") }
+                p?.list?.forEach { pr ->
+                    val current = pr.id == p.current
+                    item(key = "profile-${pr.id}") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SettingRow(pr.name, if (current) "Watching now. Press to rename" else "Switch to ${pr.name}", Modifier.weight(1f)) {
+                                if (current) edit = Edit("Rename profile", "The name shown on \"Who's watching?\".", pr.name, false, run = { graph.renameProfile(pr.id, it); null })
+                                else scope.launch { graph.switchProfile(pr.id); line = "Now watching as ${pr.name}." }
+                            }
+                            if (!current) PillButton(if (removeArmed == pr.id) "Press again to remove" else "Remove", {
+                                if (removeArmed != pr.id) removeArmed = pr.id
+                                else scope.launch { graph.removeProfile(pr.id); removeArmed = null; line = "${pr.name} was removed from this TV." }
+                            })
+                        }
+                    }
+                }
+                if ((p?.list?.size ?: 1) < Graph.MAX_PROFILES) item {
+                    SettingRow("Add a profile", "") {
+                        edit = Edit("Add a profile", "Their name, like Dad.", "", false, run = { graph.addProfile(it) ?: "Added. Switch to it here, or pick it when Porchlight starts." })
+                    }
+                }
+                item { Section("Sync with your other devices") }
+                if (syncState.linked) {
+                    item { Dim(syncLine(syncState)) }
+                    if (syncState.error.isNotEmpty()) item { Text(syncState.error, color = Color(0xFFFFB4A2), fontSize = 14.sp) }
+                    item {
+                        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            PillButton(if (syncState.busy) "Syncing…" else "Sync now", { scope.launch { graph.sync.syncNow() } }, enabled = !syncState.busy)
+                            PillButton(if (unlinkArmed) "Press again to stop syncing" else "Stop syncing", {
+                                if (!unlinkArmed) unlinkArmed = true
+                                else scope.launch { graph.unlink(); unlinkArmed = false; line = "This profile no longer syncs. Its history stays on this TV." }
+                            })
+                        }
+                    }
+                } else {
+                    item {
+                        Dim("Keep Continue watching and favourites the same on your PC and this TV. On the PC, open Settings, then Sync, and copy the code for whoever uses this profile. Send it with the phone form on the right, or type it here.")
+                    }
+                    item {
+                        SettingRow("Sync code", "Not set") {
+                            edit = Edit("Sync code", "The code starts with PL1-. Sending it from your phone is much easier.", "", true, run = { graph.linkCode(it) })
+                        }
+                    }
+                }
                 item { Section("Posters and details") }
                 item { Dim(metaLine(c.tmdbKey.isNotEmpty(), metaStatus, counts)) }
                 item { Dim("This product uses the TMDB API but is not endorsed or certified by TMDB.", size = 12) }
@@ -207,8 +269,23 @@ fun SettingsScreen(graph: Graph, welcome: Boolean) {
         EditDialog(e.title, e.help, e.initial, e.secret, onSave = { text ->
             edit = null
             if (e.secret && text.isBlank()) return@EditDialog
-            submit(e.save(text))
+            val task = e.run
+            if (task != null) {
+                if (busy) return@EditDialog
+                busy = true
+                line = "Working on it…"
+                graph.scope.launch { line = try { task(text) } finally { busy = false } }
+            } else e.save?.let { submit(it(text)) }
         }, onDismiss = { edit = null })
+    }
+}
+
+private fun syncLine(s: SyncEngine.Status): String {
+    val who = s.name.ifEmpty { "this profile" }
+    return when {
+        s.busy -> "Syncing as $who…"
+        s.at > 0 -> "Syncing as $who. Last synced ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(s.at))}."
+        else -> "Syncing as $who."
     }
 }
 

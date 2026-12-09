@@ -18,4 +18,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        (application as PorchlightApp).graph.onScreen(true)
+    }
+
+    override fun onPause() {
+        (application as PorchlightApp).graph.onScreen(false)
+        super.onPause()
+    }
 }
