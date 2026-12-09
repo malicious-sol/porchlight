@@ -125,6 +125,24 @@ class Graph(private val app: Application) {
         }
     }
 
+    private var sportsTriedAt = 0L
+
+    /**
+     * Sports was opened: replays are added every day, so fetch them again when the last fetch is
+     * more than an hour old (no more than one try every 5 minutes, so a failing list isn't asked
+     * for again and again). Only Apollo-style /api/list/ links have a sports list.
+     */
+    fun refreshSportsIfStale() {
+        val c = configs.config.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - sportsTriedAt < 5 * 60_000L) return
+        scope.launch {
+            if (now - repo.sportsAt() < 3_600_000L) return@launch
+            sportsTriedAt = now
+            runCatching { loader.refreshSports(c) }
+        }
+    }
+
     fun onScreen(on: Boolean) {
         foreground = on
         // Back from the TV's home screen (or standby): catch up with what was watched elsewhere.
@@ -224,7 +242,8 @@ class Graph(private val app: Application) {
             try {
                 val s = loader.refresh(next)
                 configs.save(next)
-                lines += "Loaded ${s.live} channels, ${s.movies} movies and ${s.shows} shows."
+                lines += if (s.sports > 0) "Loaded ${s.live} channels, ${s.movies} movies, ${s.shows} shows and ${s.sports} sports replays."
+                else "Loaded ${s.live} channels, ${s.movies} movies and ${s.shows} shows."
             } catch (e: Exception) {
                 return e.message ?: "Could not load the playlist."
             }

@@ -55,7 +55,8 @@ an hour old. Names often hold the day the game was played (`2026-12-08`, `Dec 8,
 `08.12.2026` and similar); that day sorts the list and comes out of the title. The provider's
 category is the league; when every replay shares one category, a name prefix such as
 `NBA | ...` is used instead. Sports also links to the Live TV categories whose names are about
-sport. See `describeSports` in `src/lib.js`.
+sport. See `describeSports` in `src/lib.js`; the TV app follows the same rules in
+`android/core/.../Sports.kt`, and both give a replay the same id, so sync matches them.
 
 ## Downloads
 

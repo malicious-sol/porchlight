@@ -94,7 +94,7 @@ fun SearchScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = Pal.dim, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(12.dp))
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("Search movies, shows and channels", color = Pal.dim, fontSize = 17.sp)
+                    if (query.isEmpty()) Text("Search movies, shows, sports and channels", color = Pal.dim, fontSize = 17.sp)
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },

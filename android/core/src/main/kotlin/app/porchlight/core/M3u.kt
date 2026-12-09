@@ -1,10 +1,13 @@
 package app.porchlight.core
 
-// M3U playlists: names, groups, logos, and whether a line is a live channel, a movie or an episode.
+// M3U playlists: names, groups, logos, and whether a line is a live channel, a movie or an episode
+// (sports replays only come from their own list, which is read with forced = SPORT).
 // A port of parseM3U, classify and parseEpisode in the desktop app's src/lib.js.
 
 enum class Kind(val code: Int, val label: String) {
-    LIVE(0, "live"), MOVIE(1, "movie"), SERIES(2, "series");
+    LIVE(0, "live"), MOVIE(1, "movie"), SERIES(2, "series"),
+    /** A sports replay from the provider's events list (see Sports). */
+    SPORT(3, "sport");
 
     companion object {
         fun of(code: Int) = entries.first { it.code == code }

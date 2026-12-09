@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import app.porchlight.core.Kind
+import app.porchlight.core.Sports
 import app.porchlight.core.Sync
 import app.porchlight.core.Titles
 import app.porchlight.tv.BuildConfig
@@ -12,7 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
-enum class CardKind { LIVE, MOVIE, EPISODE, SHOW }
+enum class CardKind { LIVE, MOVIE, EPISODE, SHOW, SPORT }
 
 /** Everything a card, a row or a details page shows. Stream links are not in here. */
 data class Card(
@@ -34,8 +35,11 @@ data class Card(
     val overview: String = "",
     /** Name to look up on TMDB when the details are still missing; empty otherwise. */
     val lookup: String = "",
+    /** Sports replays: the day the game was played, as days since 1970 (0 if unknown). */
+    val day: Long = 0,
 ) {
-    val title: String get() = if (kind == CardKind.EPISODE) showName else Titles.cleanName(name)
+    /** Episodes show their show's name; sports replays their name without the date (kept in showName). */
+    val title: String get() = if (kind == CardKind.EPISODE || kind == CardKind.SPORT) showName.ifEmpty { name } else Titles.cleanName(name)
     val code: String get() = "S$season E$episode"
     val subtitle: String
         get() = when (kind) {
@@ -43,6 +47,10 @@ data class Card(
             CardKind.SHOW -> if (year > 0) "$year" else "$count episode${if (count == 1) "" else "s"}"
             CardKind.MOVIE -> if (year > 0) "$year" else ""
             CardKind.LIVE -> group
+            CardKind.SPORT -> listOfNotNull(
+                group.ifEmpty { null },
+                day.takeIf { it > 0 }?.let { if (Sports.upcoming(it)) "Coming ${Sports.dayLabel(it)}" else Sports.dayLabel(it) },
+            ).joinToString(" · ")
         }
     val facts: String
         get() = listOfNotNull(
@@ -55,11 +63,12 @@ data class Card(
 
 data class Page(val total: Int, val cards: List<Card>)
 data class Filter(val group: String = "", val genre: Int = 0, val favourites: Boolean = false, val query: String = "")
-data class Category(val label: String, val count: Int, val filter: Filter, val heading: String = "")
+/** live: on the Sports screen, a Live TV category (its channels are shown instead of replays). */
+data class Category(val label: String, val count: Int, val filter: Filter, val heading: String = "", val live: Boolean = false)
 data class ShowDetails(val show: Card, val episodes: List<Card>, val fav: Boolean)
 data class PlayInfo(val id: String, val kind: Kind, val title: String, val subtitle: String, val url: String, val positionMs: Long, val nextId: String?)
 data class Home(val hero: List<Card>, val rows: List<Pair<String, List<Card>>>, val continueWatching: List<Card>)
-data class Summary(val live: Int, val movies: Int, val shows: Int, val loadedAt: Long, val notes: List<String>)
+data class Summary(val live: Int, val movies: Int, val shows: Int, val loadedAt: Long, val notes: List<String>, val sports: Int = 0)
 data class Profile(val id: String, val name: String)
 
 enum class Sort(val label: String) { ADDED("Recently added"), YEAR("Newest first"), AZ("A to Z") }
@@ -144,6 +153,27 @@ class Repo(private val store: Db) {
 
     private fun liveCard(c: Cursor) = Card(id = c.str(0), kind = CardKind.LIVE, name = c.str(1), poster = c.str(2), group = c.str(3))
 
+    // Sports replays keep their title in show, their league in grp and the day played in y_name (see LibraryLoader.bind).
+    private val sportCols = "i.id, i.name, i.show, i.logo, i.grp, i.y_name, p.pos, p.dur"
+    private val sportFrom = "items i LEFT JOIN progress p ON p.id = i.id"
+    private fun sportCard(c: Cursor): Card {
+        val dur = c.long(7)
+        return Card(
+            id = c.str(0), kind = CardKind.SPORT, name = c.str(1), showName = c.str(2), poster = c.str(3), group = c.str(4), day = c.long(5),
+            progress = if (dur > 0) (c.long(6).toFloat() / dur).coerceIn(0f, 1f) else 0f,
+        )
+    }
+
+    /**
+     * Latest games first, then those with no date in the provider's order, then games still to
+     * come, soonest first (as on the computer).
+     */
+    private fun sportsByDay(): String {
+        val soon = System.currentTimeMillis().floorDiv(86_400_000L) + 1
+        val rank = "(CASE WHEN i.y_name = 0 THEN 1 WHEN i.y_name > $soon THEN 2 ELSE 0 END)"
+        return "$rank, (CASE WHEN i.y_name = 0 THEN 0 WHEN i.y_name > $soon THEN i.y_name ELSE -i.y_name END), i.ord"
+    }
+
     // ---------- lists ----------
     private fun where(kind: Kind?, f: Filter, alias: String, args: MutableList<String>): String {
         val w = ArrayList<String>()
@@ -166,6 +196,12 @@ class Repo(private val store: Db) {
                 val order = when (sort) { Sort.ADDED -> "s.ord"; Sort.YEAR -> "$showYear DESC, s.ord"; Sort.AZ -> "s.sort_key, s.ord" }
                 val total = count("SELECT COUNT(*) FROM $showFrom $w", args)
                 Page(total, db.rawQuery("SELECT $showCols FROM $showFrom $w ORDER BY $order LIMIT $limit OFFSET $offset", args.toTypedArray()).mapRows(::showCard))
+            }
+            CardKind.SPORT -> {
+                val w = where(Kind.SPORT, filter, "i", args)
+                val order = when (sort) { Sort.ADDED -> "i.ord"; Sort.YEAR -> sportsByDay(); Sort.AZ -> "i.sort_key, i.ord" }
+                val total = count("SELECT COUNT(*) FROM items i $w", args)
+                Page(total, db.rawQuery("SELECT $sportCols FROM $sportFrom $w ORDER BY $order LIMIT $limit OFFSET $offset", args.toTypedArray()).mapRows(::sportCard))
             }
             CardKind.LIVE -> {
                 val w = where(Kind.LIVE, filter, "i", args)
@@ -218,11 +254,37 @@ class Repo(private val store: Db) {
         out
     }
 
+    /**
+     * The Sports column: everything, favourites, the leagues, then the Live TV categories that are
+     * about sport (marked live).
+     */
+    suspend fun sportsCategories(): List<Category> = io {
+        val out = ArrayList<Category>()
+        out += Category("All", -1, Filter())
+        out += Category("Favourites", -1, Filter(favourites = true))
+        val leagues = db.rawQuery("SELECT grp, COUNT(*) FROM items WHERE kind = ? GROUP BY grp", arrayOf(Kind.SPORT.code.toString()))
+            .mapRows { Titles.Group(it.str(0), it.getInt(1)) }
+        Titles.sortGroups(leagues).forEachIndexed { i, g -> out += Category(g.name, g.count, Filter(group = g.name), if (i == 0) "Leagues" else "") }
+        val live = db.rawQuery("SELECT grp, COUNT(*) FROM items WHERE kind = 0 GROUP BY grp ORDER BY MIN(ord)", null)
+            .mapRows { Titles.Group(it.str(0), it.getInt(1)) }.filter { Sports.isSportsCategory(it.name) }
+        live.forEachIndexed { i, g -> out += Category(g.name, g.count, Filter(group = g.name), if (i == 0) "Live channels" else "", live = true) }
+        out
+    }
+
+    /** How many sports replays there are, and why they could not be fetched last time (if so). */
+    suspend fun sportsStatus(): Pair<Int, String> = io {
+        count("SELECT COUNT(*) FROM items WHERE kind = ${Kind.SPORT.code}", emptyList()) to (store.get("sportsNote") ?: "")
+    }
+
+    /** When the sports replays were last fetched (0 if never). */
+    suspend fun sportsAt(): Long = io { store.get("sportsAt")?.toLongOrNull() ?: 0L }
+
     suspend fun search(query: String): List<Pair<String, Page>> = io {
         val f = Filter(query = query)
         listOf(
             "Movies" to list(CardKind.MOVIE, f, Sort.YEAR, 0, 30),
             "Shows" to list(CardKind.SHOW, f, Sort.YEAR, 0, 30),
+            "Sports" to list(CardKind.SPORT, f, Sort.YEAR, 0, 30),
             "Live TV" to list(CardKind.LIVE, f, Sort.ADDED, 0, 30),
         ).filter { it.second.total > 0 }
     }
@@ -310,6 +372,7 @@ class Repo(private val store: Db) {
                 return when (c.getInt(0)) {
                     0 -> db.rawQuery("SELECT i.id, i.name, i.logo, i.grp FROM items i WHERE i.id = ?", arrayOf(id)).mapRows(::liveCard).firstOrNull()
                     1 -> db.rawQuery("SELECT $movieCols FROM $movieFrom WHERE i.id = ?", arrayOf(id)).mapRows(::movieCard).firstOrNull()
+                    Kind.SPORT.code -> db.rawQuery("SELECT $sportCols FROM $sportFrom WHERE i.id = ?", arrayOf(id)).mapRows(::sportCard).firstOrNull()
                     else -> db.rawQuery("SELECT $episodeCols FROM $episodeFrom WHERE i.id = ?", arrayOf(id)).mapRows(::episodeCard).firstOrNull()
                 }
             }
@@ -389,14 +452,22 @@ class Repo(private val store: Db) {
 
     // ---------- playback ----------
     suspend fun playInfo(id: String): PlayInfo? = io {
-        db.rawQuery("SELECT id, kind, name, url, show, season, episode FROM items WHERE id = ?", arrayOf(id)).use { c ->
+        db.rawQuery("SELECT id, kind, name, url, show, season, episode, grp, y_name FROM items WHERE id = ?", arrayOf(id)).use { c ->
             if (!c.moveToFirst()) return@io null
             val kind = Kind.of(c.getInt(1))
             val pos = db.rawQuery("SELECT pos, done FROM progress WHERE id = ?", arrayOf(id)).use { p ->
                 if (p.moveToFirst() && p.getInt(1) == 0) p.getLong(0) else 0L
             }
-            val title = if (kind == Kind.SERIES) c.str(4) else Titles.cleanName(c.str(2))
-            val subtitle = if (kind == Kind.SERIES) "S${c.int(5)} E${c.int(6)}  ·  ${c.str(2)}" else ""
+            val title = when (kind) {
+                Kind.SERIES -> c.str(4)
+                Kind.SPORT -> c.str(4).ifEmpty { c.str(2) }
+                else -> Titles.cleanName(c.str(2))
+            }
+            val subtitle = when (kind) {
+                Kind.SERIES -> "S${c.int(5)} E${c.int(6)}  ·  ${c.str(2)}"
+                Kind.SPORT -> listOfNotNull(c.str(7).ifEmpty { null }, c.long(8).takeIf { it > 0 }?.let { Sports.dayLabel(it) }).joinToString("  ·  ")
+                else -> ""
+            }
             PlayInfo(c.str(0), kind, title, subtitle, c.str(3), pos, if (kind == Kind.SERIES) nextEpisodeId(id) else null)
         }
     }
@@ -549,8 +620,9 @@ class Repo(private val store: Db) {
             live = n("SELECT COUNT(*) FROM items WHERE kind = 0"),
             movies = n("SELECT COUNT(*) FROM items WHERE kind = 1"),
             shows = n("SELECT COUNT(*) FROM shows"),
+            sports = n("SELECT COUNT(*) FROM items WHERE kind = ${Kind.SPORT.code}"),
             loadedAt = store.get("loadedAt")?.toLongOrNull() ?: 0L,
-            notes = store.get("notes")?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList(),
+            notes = (store.get("notes")?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()) + listOfNotNull(store.get("sportsNote")?.ifEmpty { null }),
         )
     }
 

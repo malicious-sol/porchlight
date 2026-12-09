@@ -96,11 +96,12 @@ need to uninstall Porchlight (and set it up again) to get the next version.
 
 - `core/`: plain Kotlin shared logic with its own tests: M3U parsing (`M3u.kt`), titles and
   sorting (`Titles.kt`), stable ids that match the Windows app (`Ids.kt`), TMDB search terms and
-  matching (`Tmdb.kt`).
+  matching (`Tmdb.kt`), sports replay dates, titles and leagues (`Sports.kt`, the same rules as
+  `describeSports` in `src/lib.js`).
 - `app/src/main/java/app/porchlight/tv/`
   - `Graph.kt`: the app object that wires everything together.
   - `data/`: encrypted settings (`Config.kt`), network (`Http.kt`), the SQLite library
     (`Db.kt`, `Repo.kt`, `LibraryLoader.kt`), TMDB lookups (`Meta.kt`), updates (`Updater.kt`).
   - `setup/PhoneSetup.kt`: the small web page the phone opens to send settings to the TV.
-  - `ui/`: the screens (Home, Movies, Shows, Live TV, details, Search, Settings, player).
+  - `ui/`: the screens (Home, Movies, Shows, Sports, Live TV, details, Search, Settings, player).
 - `e2e/`: the emulator walk-through (`run.sh`) and its made-up provider (`fake-provider.js`).

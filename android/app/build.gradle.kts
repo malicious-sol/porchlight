@@ -23,8 +23,8 @@ android {
         minSdk = 23
         targetSdk = 36
         // Raise both for every release: installed copies update when versionCode goes up.
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
         buildConfigField("String", "TMDB_API", "\"$tmdbApi\"")
         buildConfigField("String", "TMDB_IMAGES", "\"$tmdbImages\"")
         buildConfigField("String", "GITHUB_API", "\"$githubApi\"")

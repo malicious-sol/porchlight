@@ -107,6 +107,17 @@ key DPAD_DOWN DPAD_DOWN
 shot 16-show-episodes
 key BACK
 
+say "Sports"
+menu
+key DPAD_DOWN DPAD_CENTER
+shot 16b-sports 4
+key DPAD_DOWN DPAD_DOWN
+shot 16c-sports-older-days
+key DPAD_CENTER
+shot 16d-sports-playing 5
+key BACK
+shot 16e-back-to-sports 2
+
 say "Live TV"
 menu
 key DPAD_DOWN DPAD_CENTER
@@ -128,7 +139,7 @@ shot 19c-settings-profiles-and-sync 2
 
 say "Search"
 menu
-key DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_CENTER
+key DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_UP DPAD_CENTER
 sleep 1
 adb shell input text "glass"
 key ENTER
@@ -162,7 +173,7 @@ node -e '
 
 say "Profiles: Dad's code makes a second profile, and the next start asks who's watching"
 menu
-key DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_CENTER
+key DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_CENTER
 shot 23-settings-again 3
 send_code dad
 shot 24-settings-dad 8
@@ -180,7 +191,7 @@ if grep -n "FATAL EXCEPTION" -A30 "$OUT/logcat.txt"; then failed=1; fi
 if ! adb shell pidof "$PKG" > /dev/null; then echo "The app is not running any more."; failed=1; fi
 curl -s "http://127.0.0.1:$PORT/log" > "$OUT/requests.txt"
 grep -c "" "$OUT/requests.txt" | sed 's/^/   requests seen by the fake provider: /'
-for need in "/api/list/user/pass/m3u8/movies" "/tmdb/3/search/movie" "/movie/user/pass/" "/live/user/pass/"; do
+for need in "/api/list/user/pass/m3u8/movies" "/api/list/user/pass/m3u8/events/2" "/tmdb/3/search/movie" "/movie/user/pass/" "/events/user/pass/" "/live/user/pass/"; do
   grep -q "$need" "$OUT/requests.txt" || { echo "The app never asked for $need"; failed=1; }
 done
 
