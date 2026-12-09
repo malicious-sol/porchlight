@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
-const { createRelay } = require('../src/relay');
+const { createRelay, rewritePlaylist } = require('../src/relay');
 
 const DATA = Buffer.from(Array.from({ length: 200000 }, (_, n) => n % 251));
 
@@ -187,4 +187,98 @@ test('an older request gives way when the provider allows one connection (VLC ju
     assert.ok(jump.first.equals(DATA.subarray(150000, 150000 + jump.first.length)));
     assert.ok(oldClosed, 'the older request was closed to free the connection');
   } finally { t.done(); }
+});
+
+test('rewrites every link in an HLS playlist, resolving relative ones against its address', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-KEY:METHOD=AES-128,URI="keys/k1.bin",IV=0x1',
+    '#EXTINF:10,',
+    'seg0.ts',
+    '',
+    '#EXTINF:10,',
+    '/abs/seg1.ts?t=5',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="https://cdn.example/audio.m3u8"',
+    'https://cdn.example/seg2.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\r\n');
+  const seen = [];
+  const r = rewritePlaylist(text, 'http://host.example/hls/x/index.m3u8?token=1', link => { seen.push(link); return `L${seen.length - 1}`; });
+  assert.deepStrictEqual(seen, [
+    'http://host.example/hls/x/keys/k1.bin',
+    'http://host.example/hls/x/seg0.ts',
+    'http://host.example/abs/seg1.ts?t=5',
+    'https://cdn.example/audio.m3u8',
+    'https://cdn.example/seg2.ts',
+  ]);
+  assert.strictEqual(r.parts, 5);
+  assert.strictEqual(r.relative, 3);
+  const lines = r.text.split('\n');
+  assert.ok(lines.includes('#EXT-X-KEY:METHOD=AES-128,URI="L0",IV=0x1'));
+  assert.ok(lines.includes('L1') && lines.includes('L2') && lines.includes('L4'));
+  assert.ok(lines.includes('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="L3"'));
+  assert.ok(lines.includes('#EXTINF:10,') && lines.includes('#EXT-X-ENDLIST'));
+});
+
+test('an HLS link behind a redirect: the playlist and its parts all come through the relay', async () => {
+  const SEG = n => Buffer.from(`segment ${n} `.repeat(500));
+  const t = await setup((req, res) => {
+    if (req.url === '/movie/u/p/1.mkv') { res.writeHead(302, { Location: '/hls/x/index.m3u8?token=1' }); res.end(); return true; }
+    if (req.url === '/hls/x/index.m3u8?token=1') {
+      // No mpegurl type on purpose: some providers send octet-stream.
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end('#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n');
+      return true;
+    }
+    if (req.url === '/hls/x/key.bin') { res.writeHead(200); res.end(Buffer.alloc(16, 7)); return true; }
+    const s = /^\/hls\/x\/seg(\d)\.ts$/.exec(req.url);
+    if (s) { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(SEG(+s[1])); return true; }
+    res.writeHead(404); res.end(); return true;
+  });
+  try {
+    const list = await fetchAll(t.relay.url('film', 'a', 'vlc'), 'bytes=0-');
+    assert.strictEqual(list.status, 200);
+    assert.match(list.headers['content-type'], /mpegurl/);
+    const text = list.body.toString();
+    const links = text.split('\n').filter(l => l && !l.startsWith('#'));
+    const key = /URI="([^"]+)"/.exec(text)[1];
+    assert.strictEqual(links.length, 2);
+    for (const l of [...links, key]) assert.match(l, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/film\/v\/s\d+\//);
+    assert.match(links[0], /\.ts$/);
+    assert.ok((await fetchAll(links[0])).body.equals(SEG(0)));
+    assert.ok((await fetchAll(links[1])).body.equals(SEG(1)));
+    assert.ok((await fetchAll(key)).body.equals(Buffer.alloc(16, 7)));
+    // Only parts the relay handed out are served.
+    assert.strictEqual((await fetchAll(links[1].replace(/\/s\d+\//, '/s99/'))).status, 404);
+    const report = t.relay.history().join('\n');
+    assert.match(report, /HLS playlist: 3 links, 3 relative/);
+    assert.match(report, /after 1 redirect/);
+    assert.doesNotMatch(report, /127\.0\.0\.1|hls\/x|token/);
+  } finally { t.done(); }
+});
+
+test('VLC gets longer to wait for a busy provider than the built-in player', async () => {
+  const t0 = Date.now();
+  // Busy for 3.5 s, as when the provider holds the slot of a connection that just closed.
+  // Two separate relays: on one relay the newer request would close the older one for the same film.
+  const busy = (req, res) => {
+    if (Date.now() - t0 < 3500) { res.writeHead(403); res.end(); return true; }
+    return false;
+  };
+  const p = await setup(busy, { patience: 2500, vlcPatience: 10000 });
+  const t = await setup(busy, { patience: 2500, vlcPatience: 10000 });
+  try {
+    const [player, vlc] = await Promise.all([
+      fetchAll(p.relay.url('film', 'a.mkv'), 'bytes=0-'),
+      fetchAll(t.relay.url('film', 'a.mkv', 'vlc'), 'bytes=0-'),
+    ]);
+    assert.strictEqual(player.status, 403);
+    assert.strictEqual(vlc.status, 206);
+    assert.ok(vlc.body.equals(DATA));
+    assert.ok(t.states.some(s => s.waiting && s.vlc), 'Porchlight was told VLC is waiting');
+    assert.strictEqual(t.states.at(-1).waiting, false);
+    assert.ok(!p.states.some(s => s.vlc));
+    assert.match(t.relay.history().join('\n'), /vlc asks for the video from 0\.0 MB/);
+  } finally { p.done(); t.done(); }
 });
