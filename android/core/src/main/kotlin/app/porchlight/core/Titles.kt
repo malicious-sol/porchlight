@@ -1,7 +1,7 @@
 package app.porchlight.core
 
 import java.text.Collator
-import java.time.Year
+import java.util.Calendar
 import java.util.Locale
 
 // Names, years and sorting, as in the desktop app's src/lib.js.
@@ -14,10 +14,13 @@ object Titles {
     private val ARTICLE = Regex("""^(the|a|an)\s+""", RegexOption.IGNORE_CASE)
     private val API_LIST = Regex("""^(https?://[^/]+/api/list/[^/?#]+/[^/?#]+)(?:/m3u8)?/?(?:\?.*)?$""", RegexOption.IGNORE_CASE)
 
+    // Not java.time: that only exists from Android 8, and Fire OS 6 is Android 7.1.
+    private val THIS_YEAR = Calendar.getInstance().get(Calendar.YEAR)
+
     fun norm(s: String) = s.lowercase().replace(NOT_WORD, "")
 
     /** The last plausible year in a name: "Blade Runner 2049" has none. */
-    fun yearOf(name: String?, latest: Int = Year.now().value + 1): Int =
+    fun yearOf(name: String?, latest: Int = THIS_YEAR + 1): Int =
         YEAR.findAll(name.orEmpty()).map { it.value.toInt() }.filter { it <= latest }.lastOrNull() ?: 0
 
     /** The year is shown on its own, so "Starfall (2026)" reads "Starfall". */

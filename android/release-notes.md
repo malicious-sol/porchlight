@@ -10,6 +10,7 @@ Once installed, Porchlight finds new versions by itself: Settings > Updates.
   can read about it before opening it.
 - Right from the side menu goes back to where you were on the page.
 - Back on Home asks "Close Porchlight?" instead of closing straight away.
+- Fixes loading the library on older Fire TV sticks (Fire OS 6, Android 7.1).
 
 **1.1.0**
 - Sync with the Windows app: Continue watching, finished episodes and favourites follow you
