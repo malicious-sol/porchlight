@@ -70,6 +70,11 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
   }
 
   const files = new Map();                       // key -> path of a file on this PC
+  // Requests being served, per title. A player that jumps ahead (VLC does this) asks for the new
+  // spot before letting go of the old connection; a provider that allows one connection turns the
+  // new one away while the old one is open, so then the older requests give way.
+  const active = new Map();                      // id -> Set of { n, res }
+  let seq = 0;
 
   function handle(req, res) {
     const parts = req.url.split('?')[0].split('/');   // '', secret, id, name  or  '', secret, 'f', key, name
@@ -78,9 +83,17 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
       if (!file) { res.writeHead(404); return res.end(); }
       return sendFile(req, res, file);
     }
-    let url = null;
-    try { url = parts[1] === secret && req.method === 'GET' ? resolve(decodeURIComponent(parts[2] || '')) : null; } catch { /* bad id */ }
+    let url = null, id = '';
+    try {
+      id = decodeURIComponent(parts[2] || '');
+      url = parts[1] === secret && req.method === 'GET' ? resolve(id) : null;
+    } catch { /* bad id */ }
     if (!url) { res.writeHead(404); return res.end(); }
+    const me = { n: ++seq, res };
+    let mine = active.get(id);
+    if (!mine) active.set(id, mine = new Set());
+    mine.add(me);
+    const yieldOlder = () => { for (const o of mine) if (o.n < me.n) o.res.destroy(); };
 
     const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     const from = m ? +m[1] : 0, to = m && m[2] ? +m[2] : null;
@@ -89,7 +102,14 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
 
     const stopWaiting = () => { if (waiting.delete(res)) report(); };
     const drop = () => { if (current) { current.destroy(); current = null; } };
-    res.on('close', () => { closed = true; clearTimeout(timer); stopWaiting(); drop(); });
+    res.on('close', () => {
+      closed = true;
+      clearTimeout(timer);
+      stopWaiting();
+      drop();
+      mine.delete(me);
+      if (!mine.size && active.get(id) === mine) active.delete(id);
+    });
 
     // Something went wrong: ask again after a pause, or give up once patience runs out.
     function retry(status, reason) {
@@ -124,7 +144,7 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
         const status = up.statusCode;
         if (status !== 200 && status !== 206) {
           up.resume();
-          if (BUSY.has(status)) return retry(status, `it answered ${status}`);
+          if (BUSY.has(status)) { yieldOlder(); return retry(status, `it answered ${status}`); }
           drop();
           if (!started) { res.writeHead(status); res.end(); } else res.destroy();
           return;

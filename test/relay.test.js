@@ -154,3 +154,37 @@ test('closes the provider connection when the player lets go', async () => {
     assert.ok(closedAt > 0, 'provider connection closed');
   } finally { t.done(); }
 });
+
+test('an older request gives way when the provider allows one connection (VLC jumping ahead)', async () => {
+  // The provider turns a second connection away while the first one is open, as one-stream
+  // accounts do. VLC opens the new spot before closing the old one.
+  const open = new Set();
+  const t = await setup((req, res) => {
+    if (open.size) { res.writeHead(403); res.end(); return true; }
+    open.add(res);
+    res.on('close', () => open.delete(res));
+    const m = /bytes=(\d+)-/.exec(req.headers.range || '');
+    const a = m ? +m[1] : 0;
+    res.writeHead(m ? 206 : 200, { 'Content-Type': 'video/mp4', 'Content-Length': DATA.length - a, 'Accept-Ranges': 'bytes',
+      ...(m ? { 'Content-Range': `bytes ${a}-${DATA.length - 1}/${DATA.length}` } : {}) });
+    // Then a trickle that never ends, like a long film played in real time.
+    let at = a;
+    const tick = setInterval(() => { if (at < DATA.length) { res.write(DATA.subarray(at, at + 500)); at += 500; } }, 100);
+    res.on('close', () => clearInterval(tick));
+    return true;
+  });
+  try {
+    const url = t.relay.url('film', 'a.mp4');
+    let oldClosed = false;
+    const old = await new Promise(resolve => http.get(url, res => { res.once('data', () => resolve(res)); res.on('close', () => { oldClosed = true; }); }));
+    assert.strictEqual(old.statusCode, 200);
+    const jump = await new Promise(resolve => http.get(url, { headers: { Range: 'bytes=150000-' } }, res => {
+      if (res.statusCode !== 206) { res.resume(); old.destroy(); return resolve({ status: res.statusCode }); }
+      res.once('data', chunk => { resolve({ status: res.statusCode, first: chunk }); res.destroy(); });
+    }));
+    old.destroy();
+    assert.strictEqual(jump.status, 206);
+    assert.ok(jump.first.equals(DATA.subarray(150000, 150000 + jump.first.length)));
+    assert.ok(oldClosed, 'the older request was closed to free the connection');
+  } finally { t.done(); }
+});

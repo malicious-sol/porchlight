@@ -21,6 +21,9 @@ const UPDATE_CHECK_EVERY = 6 * 3600000;
 
 let win, ses;
 let relay = null;                        // local relay for movies and episodes, see relay.js
+// Downloads pause while the provider is in use: the player is open, or VLC is playing from it.
+let playerOn = false, vlcOn = 0;
+const holdDownloads = () => { if (downloads) downloads.hold(playerOn || vlcOn > 0); };
 let unresolvedHost = '';                 // host name only, never the full link
 let config = null;                       // { url, epgUrl, extra: [], userAgent, tmdbKey }
 let meta = null;                         // TMDB posters and details, see meta.js
@@ -1031,14 +1034,16 @@ const handlers = {
     }
     const next = nextEpisode(i);
     if (savedUrl) return { ...view(i), url: savedUrl, local: savedUrl, offline: true, position, nextId: next ? next.id : null };
-    if (downloads) downloads.hold(true);
+    playerOn = true;
+    holdDownloads();
     // Movies and episodes play through the local relay, which rides out a busy provider after a seek.
     const local = relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
     return { ...view(i), url: i.url, local, position, nextId: next ? next.id : null };
   },
   // The player closed: downloads carry on, and the new progress is shared.
   stopped() {
-    if (downloads) downloads.hold(false);
+    playerOn = false;
+    holdDownloads();
     syncSoon(1500);
   },
   progress({ id, position, duration }) {
@@ -1073,9 +1078,18 @@ const handlers = {
     // Movies and episodes start where you left off.
     const p = user.progress[id];
     const from = i.kind !== 'live' && p && !p.done && p.pos > 5 ? [`--start-time=${Math.floor(p.pos)}`] : [];
-    const agent = saved ? [] : ['--http-user-agent', config?.userAgent || DEFAULT_UA];
-    execFile(exe, [...agent, ...from, saved || i.url], () => {});
-    return true;
+    // Movies and episodes go through the relay: VLC asks for a new spot before closing the old
+    // connection, which a provider that allows one connection turns away (VLC then shows no picture).
+    const relayed = !saved && relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
+    const agent = saved || relayed ? [] : ['--http-user-agent', config?.userAgent || DEFAULT_UA];
+    const title = String(i.kind === 'series' && i.show ? `${i.show} S${i.season}E${i.episode}` : i.name || '').replace(/\s*\((19|20)\d\d\)\s*$/, '');
+    const usesProvider = !saved;
+    if (usesProvider) { vlcOn++; holdDownloads(); }
+    // Downloads wait until VLC is closed, since it uses the provider's connection.
+    execFile(exe, [...agent, ...from, ...(title ? [`--meta-title=${title}`] : []), saved || relayed || i.url], () => {
+      if (usesProvider) { vlcOn--; holdDownloads(); }
+    });
+    return relayed ? 'relay' : true;
   },
   vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath }),
   // Settings: point at vlc.exe by hand.
