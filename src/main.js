@@ -6,6 +6,7 @@ const https = require('https');
 const dns = require('dns');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const os = require('os');
 const lib = require('./lib');
 const { MetaStore } = require('./meta');
 const { createRelay } = require('./relay');
@@ -52,6 +53,11 @@ let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, re
 let genreRowsCache = null;               // Home's genre rows, rebuilt when the library or TMDB details change
 let items = [], byId = new Map(), shows = new Map(), guide = {};
 let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
+// When each movie and show first turned up in the lists, for Home's Recently added row: { id: ms }.
+// 0 means it was already there when Porchlight started keeping track. null until the first load.
+let added = null;
+let addedBaseline = true;                // false after the playlist link changes: the old library says nothing
+let libraryTriedAt = 0;                  // last background check for new titles, see refreshIfStale
 let playlistEpg;                         // guide link named by the playlist itself; undefined until known
 let refreshing = false, guideJob = null;
 let sportsAt = 0, sportsNote = '', sportsJob = null, sportsTriedAt = 0;   // when the sports replays were fetched, or why not
@@ -79,7 +85,7 @@ const favList = () => Object.entries(user.fav).filter(([, f]) => f.on).sort((a, 
 // Sports replays have a file of their own, so fetching the latest ones does not rewrite the whole library.
 const saveSports = () => saveSecret('sports.bin', { items: items.filter(i => i.kind === 'sport'), at: sportsAt, note: sportsNote });
 function saveLibrary() {
-  saveSecret('library.bin', { items: items.filter(i => i.kind !== 'sport'), guide, status, playlistEpg });
+  saveSecret('library.bin', { items: items.filter(i => i.kind !== 'sport'), guide, status, playlistEpg, added });
   saveSports();
 }
 
@@ -597,6 +603,30 @@ function refreshSportsIfStale() {
   return true;
 }
 
+// Every movie and show id in the library, each set to the same value.
+function libraryIds(value) {
+  const out = {};
+  for (const i of items) if (i.kind === 'movie') out[i.id] = value;
+  for (const s of shows.values()) out[s.id] = value;
+  return out;
+}
+const noteAdded = known => lib.noteAdded(known, Object.keys(libraryIds(0)), Date.now());
+const recentlyAdded = (limit = 24) => lib.newestAdded(added, id => {
+  const i = lookup(id);
+  return i && (i.kind === 'movie' || i.kind === 'show') ? i : null;
+}, limit);
+
+// Once a day the lists are fetched again in the background, so new titles show up in Recently
+// added without pressing Refresh library. Never while something is playing; after a failed try,
+// waits three hours.
+const LIBRARY_MAX_AGE = 24 * 3600000;
+function refreshIfStale() {
+  if (!config || !items.length || refreshing || playerOn || vlcOn > 0) return;
+  if (Date.now() - (status.loadedAt || 0) < LIBRARY_MAX_AGE || Date.now() - libraryTriedAt < 3 * 3600000) return;
+  libraryTriedAt = Date.now();
+  refresh().catch(() => { /* tried again later */ });
+}
+
 async function refresh() {
   if (!config) throw new Error('Add your playlist link first.');
   refreshing = true;
@@ -652,8 +682,13 @@ async function refreshLibrary() {
   append(entries, extras);
   append(entries, main.entries);
   stillCurrent();
+  // What was there before this load. Libraries saved before 1.6.0 kept no dates, so their titles
+  // count as already there and only titles new since then count as added now.
+  const known = added || (addedBaseline && items.length ? libraryIds(0) : null);
   index(lib.buildLibrary(entries));
   playlistEpg = main.epg;
+  added = noteAdded(known);
+  addedBaseline = true;
 
   // The guide waits until Live TV is opened. Listings already saved stay (channel ids are stable)
   // but count as stale, so opening Live TV fetches fresh ones.
@@ -1004,8 +1039,11 @@ const handlers = {
     const previous = config;
     config = { url, epgUrl, extra, userAgent: clean(input.userAgent), tmdbKey: previous ? previous.tmdbKey : '' };
     applyUserAgent();
+    // A different playlist: nothing in it counts as recently added.
+    const before = { added, addedBaseline };
+    if (!previous || previous.url !== url) { added = null; addedBaseline = false; }
     try { const s = await refresh(); saveSecret('config.bin', config); return s; }
-    catch (e) { config = previous; applyUserAgent(); throw e; }
+    catch (e) { config = previous; ({ added, addedBaseline } = before); applyUserAgent(); throw e; }
   },
   refresh,
   settings: () => ({ hasUrl: !!config, epgUrl: config?.epgUrl || '', extra: (config?.extra || []).join('\n'), userAgent: config?.userAgent || '', tmdb: metaStatus() }),
@@ -1021,7 +1059,7 @@ const handlers = {
   },
   async forget() {
     generation++;
-    config = null; guide = {}; playlistEpg = undefined; index([]);
+    config = null; guide = {}; playlistEpg = undefined; index([]); added = null;
     status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
     sportsAt = 0; sportsNote = ''; sportsTriedAt = 0;
     // Every profile and the sync settings go too. Downloaded files stay where they are.
@@ -1045,6 +1083,7 @@ const handlers = {
     const rows = [
       { title: 'Continue watching', wide: true, items: cw },
       { title: 'Favourites', items: favList().map(lookup).filter(Boolean).map(view) },
+      { title: 'Recently added', items: recentlyAdded().map(view) },
       { title: 'Trending movies', items: trending('movie').slice(0, 24).map(view) },
       { title: 'Trending shows', items: trending('show').slice(0, 24).map(view) },
       { title: 'Newest movies', items: pool('movie', 'year').slice(0, 24).map(view) },
@@ -1131,14 +1170,17 @@ const handlers = {
     }
     const next = nextEpisode(i);
     if (savedUrl) return { ...view(i), url: savedUrl, local: savedUrl, offline: true, position, nextId: next ? next.id : null };
+    const pausing = !!downloads && downloads.list().some(j => j.state === 'running');
     playerOn = true;
     holdDownloads();
+    if (relay) relay.note(`Play pressed for a ${i.kind === 'series' ? 'episode' : i.kind}${pausing ? ' (paused a download)' : ''}`);
     // Movies and episodes play through the local relay, which rides out a busy provider after a seek.
     const local = relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
     return { ...view(i), url: i.url, local, position, nextId: next ? next.id : null };
   },
   // The player closed: downloads carry on, and the new progress is shared.
   stopped() {
+    if (relay) relay.note('Player window closed');
     playerOn = false;
     holdDownloads();
     syncSoon(1500);
@@ -1179,26 +1221,48 @@ const handlers = {
     const from = i.kind !== 'live' && p && !p.done && p.pos > 5 ? [`--start-time=${Math.floor(p.pos)}`] : [];
     // Movies and episodes go through the relay: VLC asks for a new spot before closing the old
     // connection, which a provider that allows one connection turns away (VLC then shows no picture).
-    const relayed = !saved && relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
+    const relayed = !saved && relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url, 'vlc') : null;
     const agent = saved || relayed ? [] : ['--http-user-agent', config?.userAgent || DEFAULT_UA];
     const title = String(i.kind === 'series' && i.show ? `${i.show} S${i.season}E${i.episode}` : i.name || '').replace(/\s*\((19|20)\d\d\)\s*$/, '');
     const usesProvider = !saved;
     if (usesProvider) { vlcOn++; holdDownloads(); }
+    if (relay) relay.note(`VLC opened for a ${i.kind === 'series' ? 'episode' : i.kind}${saved ? ' (downloaded copy)' : relayed ? ' through the relay' : ' straight from the provider'}${from.length ? ', resuming' : ''}`);
     // Downloads wait until VLC is closed, since it uses the provider's connection.
     execFile(exe, [...agent, ...from, ...(title ? [`--meta-title=${title}`] : []), saved || relayed || i.url], () => {
       if (usesProvider) { vlcOn--; holdDownloads(); }
+      if (relay) relay.note('VLC closed');
     });
     return relayed ? 'relay' : true;
   },
-  vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath }),
+  vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath, always: !!device.vlcAlways }),
+  // Settings: play movies and episodes in VLC straight away, so Porchlight never opens a
+  // connection of its own first (many accounts allow one at a time).
+  vlcAlways(on) {
+    device.vlcAlways = !!on;
+    saveDevice();
+    return device.vlcAlways;
+  },
+  // Status codes, timings and sizes of the last connections to the provider, without links,
+  // for when playback misbehaves.
+  async playbackReport() {
+    const exe = await vlcPath();
+    const lines = [
+      `Porchlight ${app.getVersion()} on Windows ${os.release()}`,
+      `VLC: ${exe ? 'found' : 'not found'}${device.vlcAlways ? ', movies open in VLC straight away' : ''}`,
+      `Downloads: ${downloads ? downloads.list().filter(j => j.state === 'running').length : 0} running`,
+      '',
+      ...(relay ? relay.history() : ['(the relay did not start)']),
+    ];
+    return lines.join('\n').replace(/https?:\/\/\S+/g, '[link]');
+  },
   // Settings: point at vlc.exe by hand.
   async vlcChoose() {
     const r = await dialog.showOpenDialog(win, { title: 'Find vlc.exe', properties: ['openFile'], filters: [{ name: 'VLC', extensions: ['exe'] }] });
-    if (r.canceled || !r.filePaths[0]) return { path: await vlcPath(), chosen: !!device.vlcPath };
+    if (r.canceled || !r.filePaths[0]) return { path: await vlcPath(), chosen: !!device.vlcPath, always: !!device.vlcAlways };
     if (!/(^|[\\/])vlc\.exe$/i.test(r.filePaths[0])) throw new Error('Pick vlc.exe. It is in the folder VLC was installed to.');
     device.vlcPath = r.filePaths[0];
     saveDevice();
-    return { path: device.vlcPath, chosen: true };
+    return { path: device.vlcPath, chosen: true, always: !!device.vlcAlways };
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
   isFullscreen: () => win.isFullScreen(),
@@ -1279,6 +1343,7 @@ else {
       if (sports) { sportsAt = sports.at || 0; sportsNote = sports.note || ''; }
       guide = cached.guide;
       playlistEpg = cached.playlistEpg;
+      added = cached.added || null;
       status = { guideAt: 0, guideNote: '', ...cached.status };
       // 1.0.2 kept the guide's status line with the other notes.
       if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
@@ -1303,6 +1368,8 @@ else {
     // Sync shortly after start, every five minutes, and when the window comes back to the front.
     syncSoon(3000);
     setInterval(() => syncNow().catch(() => {}), 5 * 60000);
+    setTimeout(refreshIfStale, 2 * 60000);
+    setInterval(refreshIfStale, 30 * 60000);
     win.on('focus', () => { if (currentLink() && Date.now() - syncInfo.at > 60000) syncNow().catch(() => {}); });
   });
   app.on('window-all-closed', () => app.quit());

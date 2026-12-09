@@ -421,3 +421,22 @@ describe('isSportsCategory', () => {
     for (const name of ['US| NEWS', 'Kids', 'ENTERTAINMENT', 'CA| Movies', 'Other']) assert.ok(!lib.isSportsCategory(name), name);
   });
 });
+
+describe('recently added', () => {
+  const { noteAdded, newestAdded } = require('../src/lib');
+  test('the first load counts nothing as new', () => {
+    assert.deepEqual(noteAdded(null, ['a', 'b'], 1000), { a: 0, b: 0 });
+  });
+  test('titles not seen before count as added now; titles that left keep their date', () => {
+    const known = { a: 0, b: 500 };
+    assert.deepEqual(noteAdded(known, ['a', 'c'], 2000), { a: 0, b: 500, c: 2000 });
+    assert.deepEqual(known, { a: 0, b: 500 }, 'the old record is not changed');
+  });
+  test('newest first, only titles still there, at most the limit', () => {
+    const added = { old: 0, x: 300, y: 900, gone: 1200, z: 600 };
+    const find = id => (id === 'gone' ? null : { id });
+    assert.deepEqual(newestAdded(added, find).map(i => i.id), ['y', 'z', 'x']);
+    assert.deepEqual(newestAdded(added, find, 2).map(i => i.id), ['y', 'z']);
+    assert.deepEqual(newestAdded(null, find), []);
+  });
+});

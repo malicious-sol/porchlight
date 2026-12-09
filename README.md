@@ -83,8 +83,10 @@ other's codes and files (see the tests).
 - `src/lib.js`: M3U, episode and XMLTV parsing and sorting, covered by `test/lib.test.js`.
 - `src/meta.js`: TMDB lookups and the `meta.json` cache, covered by `test/meta.test.js`.
 - `src/preload.js`: exposes the IPC calls to the window as `window.api`.
-- `src/relay.js`: local HTTP relay for movies (retries busy providers, resumes dropped
-  connections) and for playing downloaded files.
+- `src/relay.js`: local HTTP relay for movies and episodes in the built-in player and VLC
+  (retries busy providers, resumes dropped connections, rewrites HLS playlists so their parts
+  come through it, keeps a link-free history for the playback report) and for playing
+  downloaded files.
 - `src/downloads.js`: the download queue (direct files and HLS), covered by `test/downloads.test.js`.
 - `src/sync-core.js`, `src/sync.js`: sync codes, encryption, merging, and the GitHub calls,
   covered by `test/sync.test.js`.

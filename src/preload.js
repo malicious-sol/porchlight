@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const names = ['summary', 'connect', 'refresh', 'settings', 'forget', 'home', 'groups', 'list', 'show', 'guide',
   'favourite', 'play', 'progress', 'dismiss', 'vlc', 'fullscreen', 'prefs', 'setPref',
   'genres', 'details', 'want', 'setTmdbKey', 'openLink', 'updateStatus', 'checkForUpdates', 'installUpdate',
-  'wantGuide', 'onAir', 'isFullscreen', 'stopped', 'vlcStatus', 'vlcChoose',
+  'wantGuide', 'onAir', 'isFullscreen', 'stopped', 'vlcStatus', 'vlcChoose', 'vlcAlways', 'playbackReport',
   'profiles', 'switchProfile', 'addProfile', 'renameProfile', 'removeProfile',
   'syncStatus', 'syncNow', 'syncSetup', 'syncLink', 'syncUnlink', 'syncMakeCode', 'syncCode', 'syncForgetPerson', 'copy',
   'downloads', 'download', 'downloadSeason', 'downloadState', 'downloadPause', 'downloadResume', 'downloadRemove',
