@@ -44,6 +44,8 @@ jobs:
           else
             echo "No signing key here: this APK is signed with a throwaway debug key."
           fi
+      - name: Only Android 6+ calls (lint NewApi)
+        run: ./gradlew :app:lintDebug --no-daemon --console=plain
       - name: Build the APK
         env:
           PORCHLIGHT_KEYSTORE_PASSWORD: ${{ secrets.TV_KEYSTORE_PASSWORD }}

@@ -69,6 +69,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material.icons.filled.Close
 
 enum class Tab(val label: String, val icon: ImageVector) {
     SEARCH("Search", Icons.Filled.Search),
@@ -168,10 +171,17 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
         return
     }
 
-    BackHandler { if (!nav.back()) onExit() }
+    // Back on Home asks before closing Porchlight.
+    var askExit by remember { mutableStateOf(false) }
+    BackHandler { if (!nav.back()) askExit = true }
+    if (askExit) ExitPrompt(onStay = { askExit = false }, onExit = onExit)
     val top = nav.top
     val key = nav.topKey
+    // The page is one focus group that remembers what had focus, so Right from the side menu can
+    // go straight back to it. (The page starts under the menu, so Right alone wouldn't find it.)
+    val page = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().background(Pal.bg).backGoesBack()) {
+        Box(Modifier.fillMaxSize().focusRequester(page).focusRestorer().focusGroup()) {
         holder.SaveableStateProvider(key) {
             val memory = nav.memory(key)
             when (top) {
@@ -188,7 +198,36 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
                 is Screen.Player -> PlayerScreen(graph, nav, top.id)
             }
         }
-        if (top is Screen.Top) Rail(top.tab, onSelect = { nav.go(it) }, modifier = Modifier.align(Alignment.CenterStart))
+        }
+        if (top is Screen.Top) Rail(top.tab, onSelect = { nav.go(it) }, page = page, modifier = Modifier.align(Alignment.CenterStart))
+    }
+}
+
+/** "Close Porchlight?" with Stay focused, so a stray Back and OK don't close it. */
+@Composable
+private fun ExitPrompt(onStay: () -> Unit, onExit: () -> Unit) {
+    val stay = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(60); runCatching { stay.requestFocus() } }
+    Dialog(onDismissRequest = onStay) {
+        Column(
+            Modifier.background(Pal.raise, RoundedCornerShape(20.dp)).padding(horizontal = 36.dp, vertical = 28.dp)
+                .onPreviewKeyEvent { e ->
+                    if (e.key != Key.Back) false
+                    else { if (e.type == KeyEventType.KeyUp) onStay(); true }
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Lamp(12.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Close Porchlight?", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(22.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusGroup()) {
+                PillButton("Stay", onStay, Modifier.focusRequester(stay))
+                PillButton("Close", onExit, icon = Icons.Filled.Close)
+            }
+        }
     }
 }
 
@@ -274,7 +313,7 @@ private fun WhoIsWatching(people: People, onPick: (String) -> Unit) {
 
 /** The side menu: icons only, opening out with labels while it has focus. */
 @Composable
-fun Rail(current: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
+fun Rail(current: Tab, onSelect: (Tab) -> Unit, page: FocusRequester, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     val width by animateDpAsState(if (open) 220.dp else 68.dp, label = "rail")
     val fade = if (open) Brush.horizontalGradient(0f to Pal.bg, 0.75f to Pal.bg.copy(alpha = 0.97f), 1f to Pal.bg.copy(alpha = 0.0f))
@@ -291,18 +330,18 @@ fun Rail(current: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
                 if (open) Text("Porchlight", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
             }
             Spacer(Modifier.height(16.dp))
-            for (tab in Tab.entries.filter { it != Tab.SETTINGS }) RailItem(tab, tab == current, open, requesters.getValue(tab)) { onSelect(tab) }
+            for (tab in Tab.entries.filter { it != Tab.SETTINGS }) RailItem(tab, tab == current, open, requesters.getValue(tab), page) { onSelect(tab) }
             Spacer(Modifier.weight(1f))
-            RailItem(Tab.SETTINGS, current == Tab.SETTINGS, open, requesters.getValue(Tab.SETTINGS)) { onSelect(Tab.SETTINGS) }
+            RailItem(Tab.SETTINGS, current == Tab.SETTINGS, open, requesters.getValue(Tab.SETTINGS), page) { onSelect(Tab.SETTINGS) }
         }
     }
 }
 
 @Composable
-private fun RailItem(tab: Tab, selected: Boolean, open: Boolean, requester: FocusRequester, onClick: () -> Unit) {
+private fun RailItem(tab: Tab, selected: Boolean, open: Boolean, requester: FocusRequester, page: FocusRequester, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(requester),
+        modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(requester).focusProperties { right = page },
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(22.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,

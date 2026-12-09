@@ -23,8 +23,8 @@ android {
         minSdk = 23
         targetSdk = 36
         // Raise both for every release: installed copies update when versionCode goes up.
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         buildConfigField("String", "TMDB_API", "\"$tmdbApi\"")
         buildConfigField("String", "TMDB_IMAGES", "\"$tmdbImages\"")
         buildConfigField("String", "GITHUB_API", "\"$githubApi\"")
@@ -68,9 +68,12 @@ android {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/9/OSGI-INF/MANIFEST.MF")
     }
 
+    // CI runs lint for one thing: calls that don't exist on the oldest Android it installs on
+    // (minSdk 23; Fire OS 6 sticks are Android 7.1). The emulator test runs a newer Android.
     lint {
         checkReleaseBuilds = false
-        abortOnError = false
+        checkOnly.add("NewApi")
+        abortOnError = true
     }
 }
 
