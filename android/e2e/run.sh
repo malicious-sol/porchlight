@@ -79,10 +79,12 @@ key DPAD_DOWN DPAD_CENTER
 shot 08-movies 3
 key DPAD_RIGHT DPAD_RIGHT
 shot 08b-movies-preview 2
+# Left from the grid passes the category list on the way to the menu, so Right goes back there,
+# and Right again into the grid.
 menu
 key DPAD_RIGHT
 shot 08c-movies-menu-right-returns 2
-key DPAD_CENTER
+key DPAD_RIGHT DPAD_CENTER
 shot 09-movie-details 3
 key DPAD_CENTER
 shot 10-movie-playing 5
