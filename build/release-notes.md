@@ -1,3 +1,3 @@
-- **Open in VLC shows the picture again.** When VLC jumps to where you left off (or when you skip ahead), it asks for the new spot before letting go of the old connection, and providers that allow one connection at a time turned it away, so VLC showed only its cone. Movies and episodes now reach VLC through Porchlight, which frees the old connection and waits for the provider (VLC can take a few seconds to start). Keep Porchlight open while you watch in VLC; you can minimise it.
-- VLC's window shows the movie or episode name.
-- Downloads wait while VLC is playing from your provider, and carry on once VLC is closed.
+- **New "Recently added" row on Home.** Your provider's lists don't say when a movie or show was added, so Porchlight now remembers when each title first appears and shows the newest ones first.
+- Porchlight checks your lists for new movies and shows once a day in the background, never while something is playing (in Porchlight or VLC). You can still refresh by hand in Settings.
+- The row fills in from the first check after this update: titles added since your last refresh show up then, and new ones after each daily check.
