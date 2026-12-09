@@ -55,6 +55,14 @@ import app.porchlight.tv.data.Sort
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
+import androidx.compose.ui.focus.onFocusChanged
 
 class BrowseModel(val kind: CardKind) {
     var categories by mutableStateOf<List<Category>>(emptyList())
@@ -65,6 +73,8 @@ class BrowseModel(val kind: CardKind) {
     var run = 0
     var loading = false
     var focused = false
+    /** The title shown in the preview at the top: the focused one. */
+    var previewId by mutableStateOf("")
 }
 
 private const val PAGE = 120
@@ -157,14 +167,22 @@ fun BrowseScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, kind:
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Row(Modifier.fillMaxWidth().padding(top = 24.dp, end = 40.dp, start = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(model.categories.getOrNull(model.selected)?.label.orEmpty(), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (kind != CardKind.LIVE) {
-                    PillButton("Sort: ${model.sort.label}", {
-                        model.sort = Sort.entries[(model.sort.ordinal + 1) % Sort.entries.size]
-                        scope.launch { load(true) }
-                    }, icon = Icons.AutoMirrored.Filled.Sort)
+            val sortButton: @Composable () -> Unit = {
+                PillButton("Sort: ${model.sort.label}", {
+                    model.sort = Sort.entries[(model.sort.ordinal + 1) % Sort.entries.size]
+                    scope.launch { load(true) }
+                }, icon = Icons.AutoMirrored.Filled.Sort)
+            }
+            if (kind == CardKind.LIVE) {
+                Row(Modifier.fillMaxWidth().padding(top = 24.dp, end = 40.dp, start = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(model.categories.getOrNull(model.selected)?.label.orEmpty(), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 }
+            } else {
+                // The focused title's picture and description, so you can read about it before opening it.
+                val shown = remember(model.previewId, model.cards.size, version) {
+                    model.cards.firstOrNull { it.id == model.previewId } ?: model.cards.firstOrNull()
+                }
+                Preview(shown, sortButton)
             }
             if (model.total == 0) {
                 Box(Modifier.fillMaxSize().padding(start = 12.dp, top = 20.dp)) {
@@ -173,18 +191,46 @@ fun BrowseScreen(graph: Graph, nav: Nav, key: String, memory: FocusMemory, kind:
             }
             LazyVerticalGrid(
                 state = grid,
-                columns = GridCells.Adaptive(if (kind == CardKind.LIVE) 164.dp else 116.dp),
+                columns = GridCells.Adaptive(if (kind == CardKind.LIVE) 164.dp else 104.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 40.dp, top = 14.dp, bottom = 48.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 40.dp, top = if (kind == CardKind.LIVE) 14.dp else 6.dp, bottom = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
             ) {
                 itemsIndexed(model.cards, key = { _, c -> c.id }) { i, c ->
                     val first = if (i == 0) Modifier.focusRequester(firstCard) else Modifier
                     if (kind == CardKind.LIVE) ChannelCard(c, { nav.open(c) }, Modifier.fillMaxWidth(), width = 164.dp, memory = memory, onLongClick = { toggle(c) }, surfaceModifier = first)
-                    else PosterCard(c, { nav.open(c) }, Modifier.fillMaxWidth(), width = 116.dp, memory = memory, onLongClick = { toggle(c) }, surfaceModifier = first)
+                    else PosterCard(
+                        c, { nav.open(c) }, Modifier.fillMaxWidth(), width = 104.dp, memory = memory, onLongClick = { toggle(c) },
+                        surfaceModifier = first.onFocusChanged { if (it.isFocused) model.previewId = c.id },
+                    )
                 }
             }
         }
     }
 }
+
+/** The top of Movies and Shows: the focused title's backdrop, details and description. */
+@Composable
+private fun Preview(card: Card?, sortButton: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(176.dp)) {
+        Crossfade(targetState = card?.backdrop.orEmpty(), animationSpec = tween(400), label = "preview", modifier = Modifier.fillMaxHeight().fillMaxWidth(0.66f).align(Alignment.TopEnd)) { url ->
+            if (url.isNotEmpty()) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+        }
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0.3f to Pal.bg, 0.62f to Pal.bg.copy(alpha = 0.7f), 1f to Color.Transparent)))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Pal.bg)))
+        Column(Modifier.padding(start = 12.dp, top = 24.dp, end = 40.dp).width(430.dp)) {
+            if (card != null) {
+                Text(card.title, fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (card.facts.isNotEmpty()) Text(card.facts, fontSize = 13.sp, color = Pal.dim, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                Text(
+                    card.overview.ifEmpty { if (card.lookup.isNotEmpty()) "Looking up details..." else "" },
+                    fontSize = 14.sp, lineHeight = 20.sp, color = Pal.text.copy(alpha = 0.9f), maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+        Box(Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 40.dp)) { sortButton() }
+    }
+}
+

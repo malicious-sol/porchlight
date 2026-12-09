@@ -67,14 +67,22 @@ shot 05-home-genres
 key BACK
 shot 06-home-top-after-back
 
-say "Menu"
+say "Menu, and Right goes back to the page"
 menu
 shot 07-menu
+key DPAD_RIGHT
+shot 07b-menu-right-closes
+menu
 
-say "Movies"
+say "Movies, with the focused title's preview at the top"
 key DPAD_DOWN DPAD_CENTER
 shot 08-movies 3
-key DPAD_RIGHT DPAD_RIGHT DPAD_CENTER
+key DPAD_RIGHT DPAD_RIGHT
+shot 08b-movies-preview 2
+menu
+key DPAD_RIGHT
+shot 08c-movies-menu-right-returns 2
+key DPAD_CENTER
 shot 09-movie-details 3
 key DPAD_CENTER
 shot 10-movie-playing 5
@@ -124,9 +132,14 @@ adb shell input text "glass"
 key ENTER
 shot 20-search 3
 
-say "Back goes Home, now with Continue watching"
+say "Back goes Home, now with Continue watching; Back there asks before closing"
 key BACK
 shot 21-home-after 4
+key BACK
+shot 21b-close-prompt 2
+key BACK
+shot 21c-stayed 2
+adb shell pidof "$PKG" > /dev/null || { echo "Back on the close prompt closed the app."; failed=1; }
 key DPAD_DOWN
 shot 22-continue-watching
 
