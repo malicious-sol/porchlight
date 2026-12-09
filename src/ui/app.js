@@ -33,6 +33,7 @@ const ICONS = {
   live: ['M3 8h18v12H3zM8 3l4 5 4-5'],
   movie: ['M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4'],
   show: ['M3 5h18v11H3zM8 20h8M12 16v4'],
+  sport: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM3 12h18M12 3v18M5.6 5.6c3.2 3.2 3.2 9.6 0 12.8M18.4 5.6c-3.2 3.2-3.2 9.6 0 12.8'],
   search: ['M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM20 20l-4.8-4.8'],
   settings: ['M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h11M19 18h1M17 16v4'],
   collapse: ['M11 17l-5-5 5-5M18 17l-5-5 5-5'],
@@ -66,6 +67,49 @@ function art(item, className) {
   return box;
 }
 
+// Sports replays rarely come with pictures: a panel in the league's own colour with the league and
+// the two sides. A wide picture from the provider covers it; a logo sits faintly behind the text.
+function splitSides(title) {
+  const m = String(title).replace(/^.*:\s+/, '').match(/^(.{1,40}?)\s+(vs\.?|v\.?|@)\s+(.{1,40})$/i);
+  return m ? [m[1], m[2].replace('.', '').toLowerCase() === 'v' ? 'vs' : m[2].replace('.', ''), m[3]] : null;
+}
+function sportArt(item, className) {
+  const league = item.league || item.group || 'Sports';
+  const hue = [...league.toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 3600, 7) % 360;
+  const sides = splitSides(item.title || item.name);
+  const box = el('div', { className: `${className} sportArt`, 'data-id': item.id, style: `--hue:${hue}` },
+    el('span', { className: 'league' }, league),
+    el('div', { className: 'match' }, sides ? [el('span', {}, sides[0]), el('small', {}, sides[1]), el('span', {}, sides[2])] : el('span', {}, item.title || item.name)));
+  if (item.logo) box.append(picture(item.logo, { onload: e => e.target.classList.toggle('fit', e.target.naturalWidth < e.target.naturalHeight * 1.4) }));
+  return box;
+}
+
+// The day a game was played. Days are kept as UTC midnight, so they are read in UTC.
+function dayLabel(when, long = false) {
+  const now = new Date();
+  const days = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - when) / 86400000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days === -1) return 'Tomorrow';
+  const opts = { timeZone: 'UTC', month: long ? 'long' : 'short', day: 'numeric' };
+  if (long || (days > 1 && days < 7)) opts.weekday = long ? 'long' : 'short';
+  if (new Date(when).getUTCFullYear() !== now.getFullYear()) opts.year = 'numeric';
+  return new Date(when).toLocaleDateString([], opts);
+}
+const isUpcoming = item => item.when > Date.now() + 86400000;
+const sportLine = item => [item.league, item.when ? (isUpcoming(item) ? `Coming ${dayLabel(item.when)}` : dayLabel(item.when)) : null].filter(Boolean).join(' · ');
+
+// A sports replay on the Sports page: a wide tile that plays when clicked.
+function sportCard(item) {
+  const pic = sportArt(item, 'still');
+  pic.append(el('span', { className: 'playIcon' }, icon('play')));
+  if (item.progress) pic.append(el('div', { className: 'meter' }, bar(item.progress)));
+  return el('div', { className: 'card wide sport' },
+    el('button', { className: 'open', title: item.name, onclick: () => play(item.id) }, pic,
+      el('div', { className: 'title' }, item.title || item.name), el('div', { className: 'sub' }, sportLine(item))),
+    star(item));
+}
+
 // Posters found on TMDB in the background fill in cards that are already on screen.
 api.onPosters(posters => {
   for (const [id, url] of Object.entries(posters)) {
@@ -76,7 +120,7 @@ api.onPosters(posters => {
 });
 // Asks for the titles on screen to be looked up first.
 function wantDetails(list) {
-  const ids = list.filter(i => i && !i.logo && i.kind !== 'live').map(i => i.id);
+  const ids = list.filter(i => i && !i.logo && i.kind !== 'live' && i.kind !== 'sport').map(i => i.id);
   if (ids.length) api.want(ids);
 }
 
@@ -99,7 +143,7 @@ const cleanName = name => name.replace(/\s*\((19|20)\d\d\)\s*$/, '') || name;
 function open(item) {
   if (item.kind === 'show') return showPage(item.id);
   if (item.kind === 'movie') return detailsPage(item.id);
-  return play(item.id);
+  return play(item.id);                 // channels, episodes and sports replays play straight away
 }
 
 // Starts a show where you left off, else at its first episode (as its page does).
@@ -111,10 +155,12 @@ async function playShow(id) {
 }
 
 function card(item) {
-  const poster = art(item, 'poster');
+  const sport = item.kind === 'sport';
+  const poster = sport ? sportArt(item, 'poster') : art(item, 'poster');
   if (item.progress) poster.append(el('div', { className: 'meter' }, bar(item.progress)));
-  const title = item.kind === 'series' ? item.show : cleanName(item.name);
-  const sub = item.kind === 'series' ? episodeCode(item) : item.kind === 'show' ? `${item.count} episode${item.count === 1 ? '' : 's'}` : item.kind === 'live' ? 'Live' : item.year || '';
+  const title = item.kind === 'series' ? item.show : sport ? item.title || item.name : cleanName(item.name);
+  const sub = item.kind === 'series' ? episodeCode(item) : item.kind === 'show' ? `${item.count} episode${item.count === 1 ? '' : 's'}`
+    : item.kind === 'live' ? 'Live' : sport ? sportLine(item) : item.year || '';
   // With the pointer on a movie or show: year, genre, rating and a Play button over the poster.
   const peekFacts = [item.year, ...(item.genres || []).slice(0, 1), item.rating ? `★ ${item.rating}` : null].filter(Boolean).join(' · ');
   const peek = (item.kind === 'movie' || item.kind === 'show') && el('div', { className: 'peek' },
@@ -132,10 +178,12 @@ const timeLeft = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.round((s % 36
 // A Continue watching card: a wide picture with a progress bar, the episode and the time left.
 // Clicking it plays straight away.
 function wideCard(item) {
-  const title = cleanName(item.kind === 'series' ? item.show : item.name);
-  const code = item.kind === 'series' ? (item.season || item.episode ? episodeCode(item) : 'Episode') : 'Movie';
-  const pic = el('div', { className: 'still' });
-  if (item.still) pic.append(picture(item.still));
+  const sport = item.kind === 'sport';
+  const title = sport ? item.title || item.name : cleanName(item.kind === 'series' ? item.show : item.name);
+  const code = item.kind === 'series' ? (item.season || item.episode ? episodeCode(item) : 'Episode') : sport ? sportLine(item) : 'Movie';
+  const pic = sport ? sportArt(item, 'still') : el('div', { className: 'still' });
+  if (sport) { /* the league panel, or the provider's picture */ }
+  else if (item.still) pic.append(picture(item.still));
   else pic.append(art(item, 'stillArt'));
   pic.append(el('span', { className: 'playIcon' }, icon('play')));
   if (item.progress) pic.append(el('div', { className: 'meter' }, bar(item.progress)));
@@ -167,15 +215,18 @@ api.onEpisodes(episodes => {
 let page = 'home';
 let current = () => {};
 let detail = null;             // { back: what was on screen before } while a show or movie page is open
+let pendingGroup = null;       // { kind, group }: the category a page should open on (Sports links to live categories)
 
-async function go(name) {
+async function go(name, { group } = {}) {
   page = name;
+  pendingGroup = group ? { kind: name, group } : null;
   detail = null;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.page === name));
   const summary = await api.summary();
   // With nothing set up, only Settings and anything already downloaded can open.
   if (!summary.configured && name !== 'settings' && name !== 'downloads') return go('settings');
-  current = { home: homePage, live: livePage, movie: () => gridPage('movie', 'Movies'), show: () => gridPage('show', 'Shows'), search: searchPage, downloads: downloadsPage, settings: settingsPage }[name];
+  current = { home: homePage, live: livePage, movie: () => gridPage('movie', 'Movies'), show: () => gridPage('show', 'Shows'), sport: sportsPage,
+    search: searchPage, downloads: downloadsPage, settings: settingsPage }[name];
   await current();
 }
 
@@ -301,10 +352,15 @@ async function homePage() {
   wantDetails(h.rows.flatMap(r => r.items));
 }
 
-// Category column plus a lazily loaded list, shared by Live TV, Movies and Shows.
-async function browser(kind, title, container, makeNode) {
+// Category column plus a lazily loaded list, shared by Live TV, Movies, Shows and Sports.
+// makeNode(item, position, state) makes what goes in the list for one item.
+// Options: extra (more entries for the column), empty(state) (what an empty list says).
+async function browser(kind, title, container, makeNode, { extra = [], empty } = {}) {
   const [groups, prefs, genres] = await Promise.all([api.groups(kind), api.prefs(), api.genres(kind)]);
   const state = { group: '', genre: '', query: '', favourites: false, sort: prefs[`sort.${kind}`] || 'added', offset: 0, total: 0, loading: false, run: 0 };
+  const wanted = pendingGroup && pendingGroup.kind === kind && groups.some(g => g.name === pendingGroup.group) ? pendingGroup.group : '';
+  pendingGroup = null;
+  state.group = wanted;
   const groupColumn = el('div', { className: 'groups' });
   const count = el('span', { className: 'dim' });
 
@@ -316,10 +372,11 @@ async function browser(kind, title, container, makeNode) {
     const r = await api.list({ kind, group: state.group, genre: state.genre, query: state.query, favourites: state.favourites, sort: state.sort, offset: state.offset });
     if (run !== state.run) return;
     state.total = r.total;
+    const from = state.offset;
     state.offset += r.items.length;
     count.textContent = r.total.toLocaleString();
-    container.append(...r.items.map(makeNode));
-    if (!r.total) container.append(el('p', { className: 'dim' }, 'Nothing here yet.'));
+    container.append(...r.items.map((item, n) => makeNode(item, from + n, state)));
+    if (!r.total) container.append(el('p', { className: 'dim empty' }, (empty && empty(state)) || 'Nothing here yet.'));
     state.loading = false;
     wantDetails(r.items);
   }
@@ -339,12 +396,19 @@ async function browser(kind, title, container, makeNode) {
   };
   const heading = text => el('div', { className: 'heading' }, text);
   const all = entry('All', null, {});
-  all.classList.add('on');
+  const groupButtons = groups.map(g => {
+    const b = entry(g.name, g.count, { group: g.name });
+    if (g.name === wanted) b.classList.add('on');
+    return b;
+  });
+  if (!wanted) all.classList.add('on');
   const byYear = groups.length && groups.every(g => /\b(19|20)\d\d\b/.test(g.name) || g.name === 'Other');
   groupColumn.append(...[all, entry('★ Favourites', null, { favourites: true }),
     genres.length ? heading('Genres') : null, genres.map(g => entry(g.name, g.count, { genre: String(g.id) })),
-    groups.length && kind !== 'live' ? heading(byYear ? 'Years' : 'Categories') : null,
-    groups.map(g => entry(g.name, g.count, { group: g.name }))].flat().filter(Boolean));
+    groups.length && kind !== 'live' ? heading(kind === 'sport' ? 'Leagues' : byYear ? 'Years' : 'Categories') : null,
+    groupButtons, extra.map(x => (typeof x === 'string' ? heading(x) : x))].flat().filter(Boolean));
+  // Opened on a category further down: bring it into view.
+  if (wanted) requestAnimationFrame(() => groupColumn.querySelector('button.on')?.scrollIntoView({ block: 'nearest' }));
 
   let timer;
   const search = el('input', { type: 'search', placeholder: `Filter ${title.toLowerCase()}`, oninput: e => {
@@ -353,13 +417,15 @@ async function browser(kind, title, container, makeNode) {
   } });
   const menus = [];
   if (kind !== 'live') {
-    const sort = el('select', { title: 'Sort', onchange: e => { state.sort = e.target.value; api.setPref({ key: `sort.${kind}`, value: state.sort }); load(true); } },
-      el('option', { value: 'added' }, 'Recently added'), el('option', { value: 'year' }, 'Newest first'), el('option', { value: 'az' }, 'A to Z'));
+    const options = kind === 'sport'
+      ? [el('option', { value: 'date' }, 'Latest games first'), el('option', { value: 'added' }, "Provider's order"), el('option', { value: 'az' }, 'A to Z')]
+      : [el('option', { value: 'added' }, 'Recently added'), el('option', { value: 'year' }, 'Newest first'), el('option', { value: 'az' }, 'A to Z')];
+    const sort = el('select', { title: 'Sort', onchange: e => { state.sort = e.target.value; api.setPref({ key: `sort.${kind}`, value: state.sort }); load(true); } }, options);
     sort.value = state.sort;
     menus.push(sort);
   }
   await load(true);
-  return { header: el('div', { className: 'bar' }, el('h1', {}, title), count, menus, search), groupColumn };
+  return { header: el('div', { className: 'bar' }, el('h1', {}, title), count, menus, search), groupColumn, reload: () => load(true) };
 }
 
 async function gridPage(kind, title) {
@@ -367,6 +433,48 @@ async function gridPage(kind, title) {
   const { header, groupColumn } = await browser(kind, title, grid, i => card(i));
   screen(header, el('div', { className: 'browse' }, groupColumn, grid));
 }
+
+// Sports: the provider's replays as wide tiles under the day each game was played, filed by league,
+// plus links to the Live TV categories that are about sport. Opening it fetches the latest replays
+// when the list is more than an hour old.
+let sportsView = null;
+async function sportsPage() {
+  const grid = el('div', { className: 'grid wides scroll' });
+  const [live, checking, summary] = await Promise.all([api.liveSports(), api.wantSports(), api.summary()]);
+  let lastDay = null;
+  const tile = (item, n, state) => {
+    if (n === 0) lastDay = null;
+    const node = sportCard(item);
+    if (state.sort !== 'date') return node;
+    const day = !item.when ? 'none' : isUpcoming(item) ? 'upcoming' : item.when;
+    // A list with no dates at all gets no headings.
+    if (day === lastDay || (day === 'none' && lastDay === null)) { lastDay = day; return node; }
+    lastDay = day;
+    const label = day === 'none' ? 'More replays' : day === 'upcoming' ? 'Coming up' : dayLabel(day, true);
+    const both = document.createDocumentFragment();
+    both.append(el('h2', { className: 'day' }, label), node);
+    return both;
+  };
+  const empty = state => {
+    if (state.query || state.group || state.favourites) return 'Nothing here yet.';
+    if (checking) return 'Looking for the latest sports replays…';
+    return 'No sports replays yet. Your provider may not publish a list of them, or it could not be loaded (Settings, under Library, says which).'
+      + (live.length ? ' Live sports channels are on the left.' : '');
+  };
+  const liveEntries = live.length ? ['Live channels', ...live.map(g => el('button', { title: `Open ${g.name} in Live TV`, onclick: () => go('live', { group: g.name }) },
+    el('span', {}, g.name), el('span', { className: 'dim' }, g.count.toLocaleString())))] : [];
+  const { header, groupColumn, reload } = await browser('sport', 'Sports', grid, tile, { extra: liveEntries, empty });
+  const note = checking && summary.counts.sport ? el('span', { className: 'dim small checking' }, 'Checking for new replays…') : null;
+  if (note) header.querySelector('h1').after(note);
+  screen(header, el('div', { className: 'browse' }, groupColumn, grid));
+  sportsView = { grid, reload };
+}
+
+// The latest replays arrived (or could not be fetched): draw Sports again if it is still open.
+api.onSports(() => {
+  if (page !== 'sport' || detail || !sportsView || !document.contains(sportsView.grid)) return;
+  sportsPage();
+});
 
 let selectedChannel = null, liveView = null;
 
@@ -478,15 +586,17 @@ async function searchPage() {
     lastSearch = q;
     const mine = ++run;
     if (q.trim().length < 2) return results.replaceChildren(el('p', { className: 'dim' }, 'Type at least two letters.'));
-    const kinds = [['live', 'Live TV'], ['movie', 'Movies'], ['show', 'Shows']];
-    const found = await Promise.all(kinds.map(([kind]) => api.list({ kind, query: q, limit: 24 })));
+    const kinds = [['live', 'Live TV'], ['movie', 'Movies'], ['show', 'Shows'], ['sport', 'Sports']];
+    const found = await Promise.all(kinds.map(([kind]) => api.list({ kind, query: q, limit: 24, sort: kind === 'sport' ? 'date' : undefined })));
     if (mine !== run) return;
-    const blocks = kinds.flatMap(([, label], n) => found[n].total
-      ? [el('h2', {}, `${label} (${found[n].total})`), el('div', { className: 'grid' }, found[n].items.map(i => card(i)))] : []);
+    const blocks = kinds.flatMap(([kind, label], n) => found[n].total
+      ? [el('h2', {}, `${label} (${found[n].total})`), kind === 'sport'
+        ? el('div', { className: 'grid wides' }, found[n].items.map(sportCard))
+        : el('div', { className: 'grid' }, found[n].items.map(i => card(i)))] : []);
     results.replaceChildren(...(blocks.length ? blocks : [el('p', { className: 'dim' }, 'No matches.')]));
     wantDetails(found.flatMap(f => f.items));
   }
-  const input = el('input', { type: 'search', placeholder: 'Search channels, movies and shows', value: lastSearch,
+  const input = el('input', { type: 'search', placeholder: 'Search channels, movies, shows and sports', value: lastSearch,
     oninput: e => { clearTimeout(timer); timer = setTimeout(() => search(e.target.value), 250); } });
   screen(el('div', { className: 'scroll' }, el('div', { className: 'page' }, el('h1', {}, 'Search'), input, results)));
   input.focus();
@@ -600,7 +710,8 @@ async function settingsPage() {
     el('h2', {}, 'Updates'), el('div', { id: 'updateBox', className: 'form' }),
     summary.loadedAt ? el('div', {},
       el('h2', {}, 'Library'),
-      el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
+      el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show'], [c.sport, 'sports replay']].filter(([n, w]) => n || w !== 'sports replay')
+        .map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
       el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
       summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes when you open Live TV, at most every 12 hours.`)
@@ -1107,7 +1218,7 @@ async function play(id, { fromStart = false } = {}) {
   playing = item;
   $('#player').hidden = false;
   $('#playing').replaceChildren(item.kind === 'live' ? el('button', { id: 'liveBadge', className: 'liveBadge', title: 'Jump to live', onclick: goLive }, 'LIVE') : '',
-    item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.name);
+    item.kind === 'series' ? `${item.show} · ${episodeCode(item)}` : item.kind === 'sport' ? [item.league, item.title || item.name].filter(Boolean).join(' · ') : item.name);
   // Live streams have no fixed length: hide the seek bar and the time, which only count the buffer.
   $('#player').classList.toggle('live', item.kind === 'live');
   behind = false;

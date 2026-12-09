@@ -246,6 +246,115 @@ function sortGroups(groups) {
   return [...groups].sort((a, b) => (rank(a) - rank(b)) || (yearOf(b.name) - yearOf(a.name)) || collator.compare(a.name, b.name));
 }
 
+// ---------- sports replays ----------
+// Apollo-style providers publish sports replays as a list of their own (/m3u8/events). Names often
+// carry the day the game was played, in one of several shapes. The date sorts the list and labels
+// the cards, and is taken out of the title shown.
+const MONTH_NUM = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const MONTH = '(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\\.?';
+const ORD = '(?:st|nd|rd|th)?';
+const month = word => MONTH_NUM[word.slice(0, 3).toLowerCase()];
+const DATE_SHAPES = [
+  // 2026-12-08, 2026.12.08, 2026/12/08
+  { re: /(?<!\d)(20\d\d)[-./](\d{1,2})[-./](\d{1,2})(?!\d)/, get: m => [+m[1], +m[2], +m[3]] },
+  // 20261208
+  { re: /(?<!\d)(20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/, get: m => [+m[1], +m[2], +m[3]] },
+  // 8 Dec 2026, 8th December, 2026, 08 Dec
+  { re: new RegExp(`(?<![\\p{L}\\d])(\\d{1,2})${ORD}[\\s.-]+${MONTH}(?!\\p{L})(?:[\\s.,-]+(20\\d\\d)(?!\\d))?`, 'iu'), get: m => [+m[3] || 0, month(m[2]), +m[1]] },
+  // Dec 8 2026, December 8th, 2026, Dec 8
+  { re: new RegExp(`(?<!\\p{L})${MONTH}[\\s.-]+(\\d{1,2})${ORD}(?![\\p{L}\\d])(?:[\\s.,-]+(20\\d\\d)(?!\\d))?`, 'iu'), get: m => [+m[3] || 0, month(m[1]), +m[2]] },
+  // 12/08/2026, 08.12.2026, 08-12-26: whether the day or the month comes first is decided for the whole list
+  { re: /(?<![\d./-])(\d{1,2})([-./])(\d{1,2})\2(20\d\d|\d\d)(?![\d./-])/, pair: true },
+];
+
+// A calendar day as a UTC timestamp, or 0 if there is no such day.
+function calendarDay(y, m, d) {
+  const t = Date.UTC(y, m - 1, d);
+  const back = new Date(t);
+  return y >= 2000 && back.getUTCFullYear() === y && back.getUTCMonth() === m - 1 && back.getUTCDate() === d ? t : 0;
+}
+
+const SEP = '|:•·–—-';
+const tidyTitle = s => s.replace(/[[(]\s*[\])]/g, ' ')
+  .replace(new RegExp(`\\s*[${SEP}](?:\\s*[${SEP}])+\\s*`, 'g'), ' - ')
+  .replace(new RegExp(`^[\\s,.${SEP}]+|[\\s,${SEP}]+$`, 'g'), '')
+  .replace(/\s+/g, ' ').trim();
+
+// Adds to each sports replay: when (the day it was played, as a UTC timestamp, or 0), title (the
+// name without the date) and league (the provider's category, or when the provider files them all
+// under one category, the name's own prefix, as in "NBA | Raptors vs Celtics").
+function describeSports(list, now = Date.now()) {
+  const found = list.map(i => {
+    for (const shape of DATE_SHAPES) { const m = shape.re.exec(i.name); if (m) return { shape, m }; }
+    return null;
+  });
+  let dayFirst = 0, monthFirst = 0, dots = 0, pairs = 0;
+  for (const f of found) {
+    if (!f || !f.shape.pair) continue;
+    const a = +f.m[1], b = +f.m[3];
+    if (a > 12 && b <= 12) dayFirst++;
+    else if (b > 12 && a <= 12) monthFirst++;
+    pairs++;
+    if (f.m[2] === '.') dots++;
+  }
+  // Without a telling date, dots mean day first (08.12.2026) and slashes month first (12/08/2026).
+  const dmy = dayFirst > monthFirst || (dayFirst === monthFirst && dots * 2 > pairs);
+
+  const groups = new Set(list.map(i => i.group));
+  const oneGroup = groups.size <= 1 || (groups.size > 20 && groups.size > list.length / 2);
+  const prefixOf = name => {
+    const m = name.match(/^\s*([^|:–—]{2,24}?)\s*(?:\||:|–|—|\s-\s)/);
+    return m && /\p{L}/u.test(m[1]) ? m[1].trim() : '';
+  };
+  const prefixCount = new Map();
+  if (oneGroup) for (const i of list) { const p = prefixOf(i.name); if (p) prefixCount.set(p, (prefixCount.get(p) || 0) + 1); }
+
+  list.forEach((i, n) => {
+    const f = found[n];
+    let when = 0, title = i.name;
+    if (f) {
+      let y, m, d;
+      if (f.shape.pair) {
+        const a = +f.m[1], b = +f.m[3];
+        y = f.m[4].length === 2 ? 2000 + +f.m[4] : +f.m[4];
+        [m, d] = dmy ? [b, a] : [a, b];
+      } else [y, m, d] = f.shape.get(f.m);
+      // No year in the name: the most recent such day, allowing two weeks ahead for upcoming games.
+      if (!y) {
+        y = new Date(now).getUTCFullYear();
+        if (Date.UTC(y, m - 1, d) > now + 14 * 86400000) y--;
+      }
+      when = y <= new Date(now).getUTCFullYear() + 1 ? calendarDay(y, m, d) : 0;
+      if (when) title = `${i.name.slice(0, f.m.index)} ${i.name.slice(f.m.index + f.m[0].length)}`;
+    }
+    const prefix = oneGroup && prefixOf(i.name);
+    const league = prefix && prefixCount.get(prefix) > 1 ? prefix : i.group;
+    title = tidyTitle(title);
+    // "NBA: Raptors vs Celtics" in the NBA reads "Raptors vs Celtics"; "UFC 310: ..." stays whole.
+    const lead = title.match(new RegExp(`^(.{2,24}?)\\s*[${SEP}]\\s*(.+)$`));
+    if (lead && lead[1].toLowerCase() === league.toLowerCase()) title = lead[2];
+    // "NBA Raptors vs Celtics" also loses a league written in capitals, unless a number follows.
+    else if (/^[A-Z0-9]{2,8}$/.test(league) && title.startsWith(league + ' ') && /^\p{L}/u.test(title.slice(league.length + 1))) title = title.slice(league.length + 1);
+    Object.assign(i, { when, title: title || i.name, league });
+  });
+  return list;
+}
+
+// Sports replays: 'date' puts the latest games first, then those without a date (in the provider's
+// order), then games still to come, soonest first. 'az' goes by title; 'added' keeps the provider's order.
+function sortSports(list, sort, now = Date.now()) {
+  if (sort === 'az') return sortTitles(list.map(i => ({ name: i.title || i.name, i })), 'az').map(x => x.i);
+  if (sort !== 'date') return list;
+  const rank = i => (!i.when ? 1 : i.when > now + 86400000 ? 2 : 0);
+  const keyed = list.map((i, n) => [rank(i), i.when || 0, n, i]);
+  keyed.sort((a, b) => (a[0] - b[0]) || (a[0] === 2 ? a[1] - b[1] : b[1] - a[1]) || (a[2] - b[2]));
+  return keyed.map(k => k[3]);
+}
+
+// Live TV categories that are about sport, for the Sports page's "Live" list.
+const SPORT_WORDS = /\b(sports?|nba|nfl|nhl|mlb|mls|ncaa[fb]?|ufc|ppv|wwe|aew|espn\d?|tsn\d?|sportsnet|dazn|bein|golf|tennis|cricket|rugby|soccer|football|f1|formula ?1|nascar|motogp|boxing|fight|epl|premier league|la ?liga|serie a|bundesliga|ligue 1|uefa|fifa|olympics?|racing|events?)\b/i;
+const isSportsCategory = name => SPORT_WORDS.test(String(name || '').replace(/[_|]+/g, ' '));
+
 // The same providers publish a 48-hour guide beside the lists; their playlists do not name it.
 function apiGuideUrl(url) {
   return apiGuideUrls(url)[0] || '';
@@ -258,4 +367,4 @@ function apiGuideUrls(url) {
   return [epg + '/lite.xml.gz', epg + '/full.xml.gz'];
 }
 
-module.exports = { looseKeys, abroad, apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };
+module.exports = { describeSports, sortSports, isSportsCategory, looseKeys, abroad, apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };

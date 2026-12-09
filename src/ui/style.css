@@ -264,3 +264,24 @@ details.setup { margin-top:16px; }
 details.setup summary { cursor:pointer; color:var(--accent); }
 .ok { color:#9fd49b; }
 .err { color:#ffb4a2; }
+
+/* Sports: replays as wide tiles under the day they were played. */
+.grid.wides { grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); }
+.grid .day { grid-column:1/-1; margin:12px 0 -6px; font-size:15px; }
+.grid .day:first-child { margin-top:0; }
+.grid .empty { grid-column:1/-1; max-width:640px; }
+.bar .checking { white-space:nowrap; }
+/* (.card.wide .still.sportArt outranks the plain background of Continue watching stills.) */
+.card .sportArt, .card.wide .still.sportArt { position:relative; overflow:hidden; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:26px 14px 14px;
+  background:linear-gradient(135deg, hsl(var(--hue) 42% 27%), hsl(calc(var(--hue) + 35) 32% 12%)); }
+.sportArt .league { position:absolute; top:9px; left:12px; right:44px; z-index:1; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+  color:#f4efe6c0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sportArt .match { position:relative; z-index:1; display:flex; flex-direction:column; align-items:center; max-width:100%; text-align:center; font-weight:700; font-size:15px; line-height:1.2; }
+.sportArt .match span { max-width:100%; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; text-shadow:0 1px 6px #0006; }
+.sportArt .match small { margin:3px 0; font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:#f4efe68c; }
+.poster.sportArt .match { font-size:14px; }
+.sportArt img { z-index:2; }
+.sportArt img.fit { z-index:0; object-fit:contain; padding:14% 28%; opacity:.16; }
+.sportArt .playIcon, .sportArt .meter { z-index:3; }
+.card.wide.sport .title { margin-top:8px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.card > .star { z-index:4; }

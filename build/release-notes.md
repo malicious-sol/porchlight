@@ -1,3 +1,4 @@
-- **Open in VLC shows the picture again.** When VLC jumps to where you left off (or when you skip ahead), it asks for the new spot before letting go of the old connection, and providers that allow one connection at a time turned it away, so VLC showed only its cone. Movies and episodes now reach VLC through Porchlight, which frees the old connection and waits for the provider (VLC can take a few seconds to start). Keep Porchlight open while you watch in VLC; you can minimise it.
-- VLC's window shows the movie or episode name.
-- Downloads wait while VLC is playing from your provider, and carry on once VLC is closed.
+- **New: Sports.** Your provider's sports replays (the on-demand games Startup Show lists under Sports) now have their own page in the sidebar. The latest games come first, under the day they were played, and you can pick a league on the left, filter by team, star games, and pick up a game where you left off from Continue watching.
+- The replays list is small, so it is fetched again each time you open Sports and it is more than an hour old. The rest of the library is left as it is.
+- Live sports: the left column of Sports also lists your Live TV categories that are about sport, and opens them in Live TV.
+- Search finds sports replays too.

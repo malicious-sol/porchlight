@@ -327,3 +327,97 @@ describe('apiGuideUrls', () => {
     assert.deepEqual(lib.apiGuideUrls('https://tv.example.invalid/get.php?username=a'), []);
   });
 });
+
+describe('describeSports', () => {
+  const NOW = Date.UTC(2026, 11, 9, 14);           // 9 December 2026
+  const day = (y, m, d) => Date.UTC(y, m - 1, d);
+  const describe1 = (name, group = 'NBA', others = []) => lib.describeSports([{ name, group }, ...others], NOW)[0];
+
+  test('finds the day in the usual shapes and takes it out of the title', () => {
+    const cases = [
+      ['NBA 2026-12-08 Toronto Raptors vs Boston Celtics', day(2026, 12, 8), 'Toronto Raptors vs Boston Celtics'],
+      ['Raptors vs Celtics 2026.12.08', day(2026, 12, 8), 'Raptors vs Celtics'],
+      ['Raptors vs Celtics 20261208', day(2026, 12, 8), 'Raptors vs Celtics'],
+      ['Raptors vs Celtics (Dec 7, 2026)', day(2026, 12, 7), 'Raptors vs Celtics'],
+      ['Raptors vs Celtics - 7th December 2026', day(2026, 12, 7), 'Raptors vs Celtics'],
+      ['Raptors vs Celtics | 7 Dec', day(2026, 12, 7), 'Raptors vs Celtics'],
+      ['Raptors vs Celtics 12/07/2026', day(2026, 12, 7), 'Raptors vs Celtics'],
+    ];
+    for (const [name, when, title] of cases) {
+      const s = describe1(name);
+      assert.equal(s.when, when, name);
+      assert.equal(s.title, title, name);
+    }
+  });
+
+  test('a day with no year is the most recent one, allowing two weeks ahead', () => {
+    assert.equal(describe1('Lakers vs Suns Dec 15').when, day(2026, 12, 15));
+    assert.equal(describe1('Lakers vs Suns Dec 25').when, day(2025, 12, 25));
+  });
+
+  test('day or month first is decided by the dates that tell', () => {
+    const list = [{ name: 'A vs B 13.08.2026', group: 'X' }, { name: 'C vs D 07.12.2026', group: 'X' }];
+    lib.describeSports(list, NOW);
+    assert.equal(list[0].when, day(2026, 8, 13));
+    assert.equal(list[1].when, day(2026, 12, 7));
+    const us = [{ name: 'A vs B 08/13/2026', group: 'X' }, { name: 'C vs D 12/07/2026', group: 'X' }];
+    lib.describeSports(us, NOW);
+    assert.equal(us[1].when, day(2026, 12, 7));
+    // Dots with nothing telling: day first.
+    assert.equal(describe1('C vs D 06.12.26').when, day(2026, 12, 6));
+  });
+
+  test('leaves names without a date, and words that only look like months, alone', () => {
+    for (const name of ['Mayweather vs Pacquiao', 'March Madness Final 2026', 'UFC 310: Pantoja vs Asakura', 'Super Bowl LX']) {
+      const s = describe1(name, 'Fights');
+      assert.equal(s.when, 0, name);
+      assert.equal(s.title, name, name);
+    }
+    assert.equal(describe1('Game on 2026-02-30').when, 0);   // no such day
+  });
+
+  test('drops a league name the card shows anyway', () => {
+    assert.equal(describe1('NBA: Raptors vs Celtics').title, 'Raptors vs Celtics');
+    assert.equal(describe1('NBA Raptors vs Celtics').title, 'Raptors vs Celtics');
+    assert.equal(describe1('UFC 310: Pantoja vs Asakura', 'UFC').title, 'UFC 310: Pantoja vs Asakura');
+    assert.equal(describe1('NBA', 'NBA').title, 'NBA');
+  });
+
+  test('the provider category is the league, or the name prefix when everything shares one category', () => {
+    const one = [
+      { name: 'NBA | Raptors vs Celtics', group: 'Sports' },
+      { name: 'NBA | Lakers vs Suns', group: 'Sports' },
+      { name: 'NFL | Bills vs Chiefs', group: 'Sports' },
+    ];
+    lib.describeSports(one, NOW);
+    assert.deepEqual(one.map(i => [i.league, i.title]), [['NBA', 'Raptors vs Celtics'], ['NBA', 'Lakers vs Suns'], ['Sports', 'NFL | Bills vs Chiefs']]);
+    const filed = [{ name: 'NBA | Raptors vs Celtics', group: 'Basketball' }, { name: 'NBA | Lakers vs Suns', group: 'Hoops' }];
+    lib.describeSports(filed, NOW);
+    assert.deepEqual(filed.map(i => i.league), ['Basketball', 'Hoops']);
+  });
+});
+
+describe('sortSports', () => {
+  const NOW = Date.UTC(2026, 11, 9, 14);
+  const list = [
+    { name: 'old', title: 'Old game', when: Date.UTC(2026, 11, 1) },
+    { name: 'undated', title: 'Classic fight', when: 0 },
+    { name: 'next week', title: 'Big game', when: Date.UTC(2026, 11, 16) },
+    { name: 'new', title: 'Another game', when: Date.UTC(2026, 11, 8) },
+    { name: 'later', title: 'Final', when: Date.UTC(2026, 11, 20) },
+  ];
+  test('latest games first, then undated ones, then games to come, soonest first', () => {
+    assert.deepEqual(lib.sortSports(list, 'date', NOW).map(i => i.name), ['new', 'old', 'undated', 'next week', 'later']);
+  });
+  test('A to Z by title, and the provider order otherwise', () => {
+    assert.deepEqual(lib.sortSports(list, 'az', NOW).map(i => i.title), ['Another game', 'Big game', 'Classic fight', 'Final', 'Old game']);
+    assert.equal(lib.sortSports(list, 'added', NOW), list);
+  });
+});
+
+describe('isSportsCategory', () => {
+  test('knows sports categories from others', () => {
+    for (const name of ['USA | SPORTS', 'CA| TSN', 'NBA PASS', 'PPV EVENTS', 'US| ESPN+', 'UK| Sky Sports', 'NFL Sunday Ticket']) assert.ok(lib.isSportsCategory(name), name);
+    for (const name of ['US| NEWS', 'Kids', 'ENTERTAINMENT', 'CA| Movies', 'Other']) assert.ok(!lib.isSportsCategory(name), name);
+  });
+});
