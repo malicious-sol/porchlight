@@ -888,13 +888,21 @@ api.onSync(s => { const box = $('#syncBox'); if (box && box.redraw && !box.query
 api.onSynced(() => { if ($('#player').hidden && page === 'home' && !detail && $('#picker').hidden) current(); });
 
 // ---------- VLC ----------
+let vlcAlways = false;        // Settings > VLC: movies and episodes open in VLC straight away
 function vlcBox() {
   const box = el('div', { className: 'form' });
-  const draw = s => fill(box, 
-    el('p', { className: 'dim' }, s.path ? `Open in VLC uses ${s.path}` : 'VLC was not found on this PC. Install it, or show Porchlight where vlc.exe is.'),
-    el('div', { className: 'actions' },
-      el('button', { onclick: async () => { try { draw(await api.vlcChoose()); } catch (e) { toast(e.message); } } }, s.path ? 'Use a different vlc.exe' : 'Find vlc.exe…'),
-      s.path ? null : el('button', { onclick: () => api.openLink('vlc') }, 'Get VLC')));
+  const draw = s => {
+    vlcAlways = !!(s.path && s.always);
+    const always = el('input', { type: 'checkbox', checked: vlcAlways, disabled: !s.path,
+      onchange: async () => { vlcAlways = await api.vlcAlways(always.checked); } });
+    fill(box,
+      el('p', { className: 'dim' }, s.path ? `Open in VLC uses ${s.path}` : 'VLC was not found on this PC. Install it, or show Porchlight where vlc.exe is.'),
+      el('label', { className: 'check' }, always, ' Always open movies and episodes in VLC (Play opens VLC instead of playing here)'),
+      el('div', { className: 'actions' },
+        el('button', { onclick: async () => { try { draw(await api.vlcChoose()); } catch (e) { toast(e.message); } } }, s.path ? 'Use a different vlc.exe' : 'Find vlc.exe…'),
+        s.path ? null : el('button', { onclick: () => api.openLink('vlc') }, 'Get VLC'),
+        reportButton()));
+  };
   api.vlcStatus().then(draw);
   return box;
 }
@@ -934,11 +942,18 @@ function updateSpinner() {
 for (const e of ['loadstart', 'waiting', 'seeking', 'seeked', 'playing', 'pause', 'play', 'canplay', 'emptied', 'error']) {
   video.addEventListener(e, updateSpinner);
 }
+let vlcWait = null;            // the line under "Playing in VLC" that says when the provider is busy
 api.onStream(state => {
   providerBusy = state.waiting ? state.why : '';
   if (state.waiting) lastBusy = state.why;
+  if (vlcWait && vlcWait.isConnected) {
+    vlcWait.textContent = state.waiting && state.vlc
+      ? `Waiting for your provider to let VLC connect (${state.why}). Porchlight keeps asking for up to 2 minutes.` : '';
+  }
   updateSpinner();
 });
+// Copies status codes and timings of the last connections (no links), to paste when asking for help.
+const reportButton = () => el('button', { onclick: async () => { await api.copy(await api.playbackReport()); toast('Playback report copied. Paste it in your message.'); } }, 'Copy playback report');
 const tryAgain = () => el('button', { onclick: () => playing && begin(playing) }, 'Try again');
 const vlcButton = () => el('button', { onclick: openInVlc }, 'Open in VLC');
 
@@ -1112,6 +1127,7 @@ async function play(id, { fromStart = false } = {}) {
   $('#player').classList.toggle('live', item.kind === 'live');
   behind = false;
   $('#next').hidden = !item.nextId;
+  if (vlcAlways && item.kind !== 'live') return openInVlc(true);
   begin(item);
 }
 
@@ -1131,20 +1147,27 @@ async function closePlayer() {
 }
 
 // Many accounts allow one stream at a time, so close ours before VLC connects.
-async function openInVlc() {
+// straight: nothing was playing here yet (Settings > VLC: always open in VLC), so no need to wait.
+async function openInVlc(straight = false) {
   const item = playing;
   if (!item) return;
-  await saveProgress();
-  if (item.kind !== 'live' && video.currentTime > 5) item.position = video.currentTime;
-  stopEngine();
-  note('Opening in VLC…');
-  await new Promise(resolve => setTimeout(resolve, 1000));   // give the provider a moment to notice
-  if (playing !== item) return;
+  if (straight === true) stopEngine();     // whatever played before (the previous episode, say)
+  else {
+    await saveProgress();
+    if (item.kind !== 'live' && video.currentTime > 5) item.position = video.currentTime;
+    stopEngine();
+    note('Opening in VLC…');
+    await new Promise(resolve => setTimeout(resolve, 1000));   // give the provider a moment to notice
+    if (playing !== item) return;
+  }
   const opened = await api.vlc(item.id);
   if (opened) {
     // Movies reach VLC through Porchlight, so closing Porchlight would stop them.
+    vlcWait = el('p', { className: 'small dim' });
     note(opened === 'relay' ? 'Playing in VLC. Keep Porchlight open while you watch (you can minimise it).' : 'Playing in VLC.',
-      el('button', { onclick: () => begin(item) }, 'Play here instead'));
+      el('button', { onclick: () => { vlcWait = null; begin(item); } }, 'Play here instead'),
+      reportButton());
+    $('#playerNote').append(vlcWait);
   } else {
     note('Porchlight could not find VLC on this PC. If it is installed, show Porchlight where vlc.exe is.',
       el('button', { className: 'primary', onclick: async () => { if ((await api.vlcChoose()).path) openInVlc(); } }, 'Find vlc.exe…'),
@@ -1236,5 +1259,6 @@ api.prefs().then(p => setSidebar(p.sidebar === 'icons'));
 go('home');
 api.updateStatus().then(showUpdate);
 api.downloads().then(paintBadge);
+api.vlcStatus().then(s => { vlcAlways = !!(s.path && s.always); });
 // More than one person uses this PC: ask who is watching.
 api.profiles().then(p => { paintProfile(p); if (p.list.length > 1) whoIsWatching(); });
