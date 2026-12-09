@@ -66,7 +66,7 @@ OS 6 the **Apps from Unknown Sources** switch already covers it).
   takes it off; on Continue watching it takes the title off that row.
 - In the player, **Left/Right** skip back and forward 10 seconds (hold for 30 and 60),
   **Up/Down** or **Menu** open audio, subtitles and next episode, **Back** leaves.
-- **Back** on Home goes to the top; from the top it leaves the app.
+- **Back** on Home goes to the top; from the top it asks before closing Porchlight.
 
 ## Working on it
 

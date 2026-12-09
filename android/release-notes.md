@@ -12,6 +12,13 @@ Once installed, Porchlight finds new versions by itself: Settings > Updates.
   Favourites; replays you started show up in Continue watching.
 - Search finds sports replays too.
 
+**1.2.0**
+- Movies and Shows show the focused title's picture, details and description at the top, so you
+  can read about it before opening it.
+- Right from the side menu goes back to where you were on the page.
+- Back on Home asks "Close Porchlight?" instead of closing straight away.
+- Fixes loading the library on older Fire TV sticks (Fire OS 6, Android 7.1).
+
 **1.1.0**
 - Sync with the Windows app: Continue watching, finished episodes and favourites follow you
   between your PC and your TV. Set it up once on the PC (Settings > Sync), then send the code
