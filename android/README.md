@@ -18,8 +18,9 @@ The easiest way onto a TV is the free **Downloader** app.
 
 1. On the Fire TV, search for **Downloader** and install it.
 2. Open **Settings > My Fire TV > Developer options > Install unknown apps** and turn
-   **Downloader** on. (No Developer options? Open **Settings > My Fire TV > About** and press
-   OK on the device name seven times.)
+   **Downloader** on. Older Fire TVs (Fire OS 6, such as the first Fire TV Stick 4K) have one
+   switch there instead: turn on **Apps from Unknown Sources**. (No Developer options? Open
+   **Settings > My Fire TV > About** and press OK on the device name seven times.)
 3. Open Downloader, type the link above into the address box and choose **Go**. When the
    download finishes, choose **Install**, then **Done** (Downloader offers to delete the file;
    you can).
@@ -56,7 +57,8 @@ with a key that only exists on that TV. You can also type everything with the re
 
 Porchlight checks for a new version a little after it starts. **Settings > Updates** shows what
 it found: **Download** and then **Install**. The first time, Android asks you to allow Porchlight
-to install apps (on Fire TV: **Developer options > Install unknown apps > Porchlight**).
+to install apps (on Fire TV: **Developer options > Install unknown apps > Porchlight**; on Fire
+OS 6 the **Apps from Unknown Sources** switch already covers it).
 
 ## Remote
 
