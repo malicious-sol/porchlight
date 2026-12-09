@@ -8,9 +8,34 @@
 //
 // Only links of the library's own movies and episodes are served, at an address with a random
 // secret, on 127.0.0.1 only.
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+
+const TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.ts': 'video/mp2t',
+  '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+
+// Downloaded files and saved posters, with byte ranges so the player can seek.
+function sendFile(req, res, file) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404); return res.end(); }
+    const type = TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    let from = 0, to = st.size - 1, status = 200;
+    if (m && (m[1] || m[2])) {
+      if (m[1]) { from = +m[1]; if (m[2]) to = Math.min(+m[2], st.size - 1); } else from = Math.max(0, st.size - +m[2]);
+      if (from > to || from >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
+      status = 206;
+    }
+    const headers = { 'Content-Type': type, 'Content-Length': to - from + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+    if (status === 206) headers['Content-Range'] = `bytes ${from}-${to}/${st.size}`;
+    res.writeHead(status, headers);
+    if (req.method === 'HEAD' || !st.size) return res.end();
+    fs.createReadStream(file, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
+  });
+}
 
 // Answers that usually mean "busy" or "too many connections" rather than "no such film".
 const BUSY = new Set([401, 403, 408, 423, 425, 429, 456, 458, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524]);
@@ -44,8 +69,15 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
     req.on('error', e => once(e));
   }
 
+  const files = new Map();                       // key -> path of a file on this PC
+
   function handle(req, res) {
-    const parts = req.url.split('?')[0].split('/');   // '', secret, id, name
+    const parts = req.url.split('?')[0].split('/');   // '', secret, id, name  or  '', secret, 'f', key, name
+    if (parts[1] === secret && parts[2] === 'f' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const file = files.get(decodeURIComponent(parts[3] || ''));
+      if (!file) { res.writeHead(404); return res.end(); }
+      return sendFile(req, res, file);
+    }
     let url = null;
     try { url = parts[1] === secret && req.method === 'GET' ? resolve(decodeURIComponent(parts[2] || '')) : null; } catch { /* bad id */ }
     if (!url) { res.writeHead(404); return res.end(); }
@@ -157,6 +189,13 @@ function createRelay({ resolve, userAgent, lookup, onState = () => {}, patience 
       if (!port) return null;
       const ending = (/\.([a-z0-9]{2,4})$/i.exec(String(link).split('?')[0]) || [])[1];
       return `http://127.0.0.1:${port}/${secret}/${encodeURIComponent(id)}/video${ending ? '.' + ending.toLowerCase() : ''}`;
+    },
+    // The address of a file on this PC (a download, a saved poster). Only files handed in here are served.
+    fileUrl(file) {
+      if (!port || !file) return null;
+      const key = crypto.createHash('sha1').update(secret + file).digest('hex').slice(0, 20);
+      files.set(key, file);
+      return `http://127.0.0.1:${port}/${secret}/f/${key}/file${path.extname(file).toLowerCase()}`;
     },
     close: () => server.close(),
   };

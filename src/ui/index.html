@@ -14,8 +14,11 @@
   <button data-page="movie" title="Movies"><span class="label">Movies</span></button>
   <button data-page="show" title="Shows"><span class="label">Shows</span></button>
   <button data-page="search" title="Search"><span class="label">Search</span></button>
-  <button data-page="settings" title="Settings"><span class="label">Settings</span></button>
+  <button data-page="downloads" title="Downloads"><span class="label">Downloads</span><span id="dlBadge" class="badge" hidden></span></button>
+  <div class="grow"></div>
   <div id="updateBar" hidden></div>
+  <button id="profileButton" title="Switch profile" hidden></button>
+  <button data-page="settings" title="Settings"><span class="label">Settings</span></button>
   <button id="sidebarToggle" title="Icons only"><span class="label">Collapse</span></button>
 </nav>
 <main id="main"></main>
@@ -32,6 +35,7 @@
   <div id="startOver" hidden></div>
   <div id="playerNote" hidden></div>
 </div>
+<div id="picker" hidden></div>
 <div id="toast" hidden></div>
 <script src="vendor/hls.min.js"></script>
 <script src="vendor/mpegts.js"></script>

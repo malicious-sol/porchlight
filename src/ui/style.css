@@ -8,19 +8,24 @@ button:hover { border-color:var(--accent); }
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .primary { background:var(--accent); border-color:var(--accent); color:#1c1405; font-weight:600; }
 input, textarea { width:100%; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
-#nav { width:200px; flex:none; overflow:hidden; display:flex; flex-direction:column; gap:4px; padding:18px 12px; background:var(--panel); border-right:1px solid var(--line); }
-#nav > button { display:flex; align-items:center; gap:12px; min-height:40px; white-space:nowrap; text-align:left; background:none; border-color:transparent; color:var(--dim); }
+/* Text boxes grow with what is in them (up to 8 lines, then scroll) instead of being dragged. */
+textarea { resize:none; field-sizing:content; min-height:calc(3lh + 22px); max-height:calc(8lh + 22px); }
+/* The sidebar: icons keep the same place whether it is open or shrunk to icons only. Every button
+   has the same 11 px before its icon, which also centres the icon in the 68 px icons-only bar. */
+#nav { width:200px; flex:none; overflow:hidden; display:flex; flex-direction:column; gap:4px; padding:18px 12px; background:var(--panel); border-right:1px solid var(--line); transition:width .18s ease; }
+#nav > button { position:relative; display:flex; align-items:center; gap:12px; min-height:40px; padding:8px 11px; white-space:nowrap; text-align:left; background:none; border-color:transparent; color:var(--dim); }
 #nav > button:hover { color:var(--text); }
 .icon { width:18px; height:18px; flex:none; }
 #nav .icon { width:20px; height:20px; }
 #nav > button.on { background:var(--raise); color:var(--text); box-shadow:inset 3px 0 0 var(--accent); }
-#nav > button[data-page="settings"] { margin-top:10px; }
-/* The update notice and the Collapse button sit at the foot of the sidebar. */
-#updateBar, #nav #sidebarToggle { margin-top:auto; }
-#updateBar:not([hidden]) ~ #sidebarToggle { margin-top:8px; }
-#updateBar { background:var(--raise); border:1px solid var(--accent); border-radius:10px; padding:10px; font-size:13px; }
+/* The update notice, profile, Settings and Collapse sit at the foot of the sidebar. */
+#nav .grow { flex:1; }
+#updateBar { background:var(--raise); border:1px solid var(--accent); border-radius:10px; padding:10px; font-size:13px; margin-bottom:6px; }
+.badge { position:absolute; left:25px; top:4px; min-width:17px; height:17px; padding:0 4px; border-radius:9px; background:var(--accent); color:#1c1405;
+  font-size:10px; font-weight:700; line-height:17px; text-align:center; }
+.avatar { width:20px; height:20px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#1c1405; }
 #nav #updateBar button { width:100%; margin-top:8px; text-align:center; background:var(--accent); border-color:var(--accent); color:#1c1405; font-weight:600; }
-.brand { display:flex; align-items:center; gap:12px; flex:none; height:44px; margin-bottom:8px; padding:0 15px; font-weight:700; font-size:17px; white-space:nowrap; }
+.brand { display:flex; align-items:center; gap:12px; flex:none; height:44px; margin-bottom:8px; padding:0 12px; font-weight:700; font-size:17px; white-space:nowrap; }
 /* The lamp sits in a 20 px slot, centred on the same line as the icons below it. */
 .lamp { flex:none; width:12px; height:12px; margin:0 4px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px 3px #f2a93b88; }
 main { flex:1; min-width:0; display:flex; flex-direction:column; }
@@ -148,16 +153,12 @@ progress::-webkit-progress-value { background:var(--accent); }
 /* Sidebar with icons only: by choice, or by itself in narrow windows. */
 body.icons #nav { width:68px; }
 body.icons #nav .label, body.icons #updateBar div { display:none; }
-body.icons #nav > button { justify-content:center; padding-left:0; padding-right:0; }
-body.icons .brand { padding:0; justify-content:center; }
 body.icons #updateBar { padding:6px; }
 body.icons #nav #updateBar button { display:flex; align-items:center; justify-content:center; height:32px; margin-top:0; padding:0; font-size:0; }
 body.icons #nav #updateBar button::before { content:"↻"; font-size:17px; line-height:1; }
 @media (max-width:1000px) {
   #nav { width:68px; }
   #nav .label, #updateBar div, #nav #sidebarToggle { display:none; }
-  #nav > button { justify-content:center; padding-left:0; padding-right:0; }
-  .brand { padding:0; justify-content:center; }
   #updateBar { padding:6px; }
   #nav #updateBar button { display:flex; align-items:center; justify-content:center; height:32px; margin-top:0; padding:0; font-size:0; }
   #nav #updateBar button::before { content:"↻"; font-size:17px; line-height:1; }
@@ -214,3 +215,52 @@ body.icons #nav #updateBar button::before { content:"↻"; font-size:17px; line-
 .card.wide .ep { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .card.wide .remove { opacity:0; }
 .card.wide:hover .remove, .card.wide .remove:focus-visible { opacity:1; }
+
+/* Show pages: episodes with a download button beside each. */
+.epRow { display:flex; gap:8px; align-items:stretch; margin-bottom:8px; }
+.epRow .episode { flex:1; margin:0; }
+.dlButton { width:44px; flex:none; padding:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
+.dlButton.done { color:var(--accent); }
+.dlButton .pct { font-size:11px; font-weight:700; }
+.tabs .seasonDl { margin-left:auto; display:inline-flex; align-items:center; gap:8px; }
+.heroText .actions .dlAction { display:inline-flex; align-items:center; gap:8px; }
+
+/* Downloads page */
+.dlBar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+.dlBar .dim { margin-right:auto; }
+.dlList { display:flex; flex-direction:column; gap:10px; max-width:980px; }
+.dl { display:flex; gap:14px; align-items:center; padding:10px 12px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+.dl .thumb { width:54px; flex:none; aspect-ratio:2/3; border-radius:6px; overflow:hidden; position:relative; background:var(--raise); display:flex; align-items:center; justify-content:center; }
+.dl .thumb img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.dl .thumb .initials { font-weight:700; color:var(--dim); }
+.dl .info { flex:1; min-width:0; }
+.dl .name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dl .sub { color:var(--dim); font-size:13px; }
+.dl .sub.err { color:#ffb4a2; }
+.dl progress { height:6px; margin:7px 0 3px; border-radius:3px; overflow:hidden; }
+.dl .actions { display:flex; gap:8px; flex:none; }
+.dl.done .thumb { cursor:pointer; }
+
+/* Who's watching? */
+#picker { position:fixed; inset:0; z-index:15; background:radial-gradient(circle at 50% 30%, #241f19, var(--bg) 70%); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:34px; }
+#picker h1 { font-size:32px; margin:0; }
+.people { display:flex; gap:28px; flex-wrap:wrap; justify-content:center; max-width:900px; }
+.person { display:flex; flex-direction:column; align-items:center; gap:12px; background:none; border:0; padding:6px; color:var(--dim); font-size:16px; }
+.person:hover, .person:focus-visible { color:var(--text); }
+.person .face { width:118px; height:118px; border-radius:22px; display:flex; align-items:center; justify-content:center; font-size:46px; font-weight:700; color:#1c1405;
+  border:3px solid transparent; transition:transform .15s, border-color .15s; }
+.person:hover .face, .person:focus-visible .face { border-color:var(--text); transform:scale(1.05); }
+
+/* Settings: profiles and sync */
+.profileRow { display:flex; align-items:center; gap:12px; padding:9px 0; border-top:1px solid var(--line); }
+.profileRow .who { flex:1; min-width:0; }
+.profileRow .avatar { width:30px; height:30px; font-size:14px; }
+.profileRow input { max-width:220px; padding:7px 10px; }
+.code { font:12px/1.4 Consolas, "Cascadia Mono", monospace; word-break:break-all; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:8px; user-select:all; }
+.steps { margin:10px 0 0 20px; color:var(--dim); }
+.steps li { margin:6px 0; }
+.steps b { color:var(--text); }
+details.setup { margin-top:16px; }
+details.setup summary { cursor:pointer; color:var(--accent); }
+.ok { color:#9fd49b; }
+.err { color:#ffb4a2; }

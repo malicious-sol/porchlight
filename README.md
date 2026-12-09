@@ -47,6 +47,25 @@ playlist names, or, for Apollo-style `/api/list/` links, the guide published bes
 The guide is only downloaded while Live TV is
 open, at most every 12 hours.
 
+## Downloads
+
+Movies and episodes can be saved for offline viewing (Downloads in the sidebar). One file
+downloads at a time, and downloads pause while something plays from the provider, since most
+providers allow one connection. Files are plain videos in the chosen folder (default
+`Videos\Porchlight`), named `Movies\Name (Year)` and `Shows\Show\Season N\Show S01E02`; HLS
+streams are saved as one `.ts` (or `.mp4`) file. The queue survives restarts (`downloads.json`).
+
+## Profiles and sync
+
+Each profile has its own favourites, progress and sort choices (`user.json` for the first,
+`user-<id>.json` for the others, listed in `profiles.json`). Sync keeps a profile the same on
+several PCs and TVs through a private GitHub repository: every device writes its own encrypted
+file, `people/<person>/<device>`, and keeps the newest change for each title from the others.
+A sync code (`PL1-…`) holds the repository, a fine-grained token limited to it, the person's id
+and their encryption key, so only the person who sets it up needs a GitHub account. The format
+lives in `src/sync-core.js` and, for the TV app, `android/core/.../Sync.kt`; both read each
+other's codes and files (see the tests).
+
 ## Layout
 
 - `src/main.js`: main process. Keeps the settings, library, guide, favourites and progress,
@@ -54,6 +73,12 @@ open, at most every 12 hours.
 - `src/lib.js`: M3U, episode and XMLTV parsing and sorting, covered by `test/lib.test.js`.
 - `src/meta.js`: TMDB lookups and the `meta.json` cache, covered by `test/meta.test.js`.
 - `src/preload.js`: exposes the IPC calls to the window as `window.api`.
+- `src/relay.js`: local HTTP relay for movies (retries busy providers, resumes dropped
+  connections) and for playing downloaded files.
+- `src/downloads.js`: the download queue (direct files and HLS), covered by `test/downloads.test.js`.
+- `src/sync-core.js`, `src/sync.js`: sync codes, encryption, merging, and the GitHub calls,
+  covered by `test/sync.test.js`.
+- `src/vlc.js`: finds VLC (registry, Start menu shortcuts, usual folders, PATH).
 - `src/ui/`: the window (`index.html`, `app.js`, `style.css`) and the vendored players
   (hls.js 1.7.4, mpegts.js 1.8.2).
 - `build/release-notes.md`: the notes published with the next release.
