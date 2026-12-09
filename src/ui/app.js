@@ -602,7 +602,7 @@ async function settingsPage() {
       el('h2', {}, 'Library'),
       el('p', {}, [[c.live, 'channel'], [c.movie, 'movie'], [c.show, 'show']].map(([n, w]) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`).join(', ')),
       summary.notes.map(n => el('p', { className: 'dim' }, n)),
-      el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}`),
+      el('p', { className: 'dim' }, `Last updated ${new Date(summary.loadedAt).toLocaleString()}. Porchlight checks for new movies and shows once a day, while nothing is playing.`),
       summary.guideAt ? el('p', { className: 'dim' }, `Guide updated ${new Date(summary.guideAt).toLocaleString()}. It refreshes when you open Live TV, at most every 12 hours.`)
         : null) : null)));
   showUpdate(await api.updateStatus());

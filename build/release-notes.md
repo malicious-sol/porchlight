@@ -1,4 +1,3 @@
-- **Open in VLC works with more providers.** Some episode and movie links are really playlists made of many small parts. VLC could not reach those parts through Porchlight, so it showed only its cone. Porchlight now passes every part along.
-- **VLC waits longer for a busy provider.** If your provider still holds the connection Porchlight just used, VLC now keeps waiting for up to 2 minutes instead of 30 seconds, and Porchlight tells you it is waiting.
-- **New option: Settings > VLC > "Always open movies and episodes in VLC".** Play opens VLC straight away, so Porchlight never takes the connection first.
-- **Copy playback report** (in the VLC note and Settings > VLC) copies what your provider answered and when, with no links or passwords, so a problem can be tracked down.
+- **New "Recently added" row on Home.** Your provider's lists don't say when a movie or show was added, so Porchlight now remembers when each title first appears and shows the newest ones first.
+- Porchlight checks your lists for new movies and shows once a day in the background, never while something is playing (in Porchlight or VLC). You can still refresh by hand in Settings.
+- The row fills in from the first check after this update: titles added since your last refresh show up then, and new ones after each daily check.

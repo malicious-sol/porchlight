@@ -49,6 +49,11 @@ let sortedCache = new Map();             // `${kind}|${sort}` -> sorted list, re
 let genreRowsCache = null;               // Home's genre rows, rebuilt when the library or TMDB details change
 let items = [], byId = new Map(), shows = new Map(), guide = {};
 let status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
+// When each movie and show first turned up in the lists, for Home's Recently added row: { id: ms }.
+// 0 means it was already there when Porchlight started keeping track. null until the first load.
+let added = null;
+let addedBaseline = true;                // false after the playlist link changes: the old library says nothing
+let libraryTriedAt = 0;                  // last background check for new titles, see refreshIfStale
 let playlistEpg;                         // guide link named by the playlist itself; undefined until known
 let refreshing = false, guideJob = null;
 let generation = 0;                      // bumped when the library is replaced or forgotten, so late background work is dropped
@@ -72,7 +77,7 @@ const saveUser = () => writeAtomic(userFile(profiles.current), JSON.stringify({ 
 const saveDevice = () => writeAtomic('device.json', JSON.stringify(device));
 const isFav = id => !!(user.fav[id] && user.fav[id].on);
 const favList = () => Object.entries(user.fav).filter(([, f]) => f.on).sort((a, b) => b[1].at - a[1].at).map(([id]) => id);
-const saveLibrary = () => saveSecret('library.bin', { items, guide, status, playlistEpg });
+const saveLibrary = () => saveSecret('library.bin', { items, guide, status, playlistEpg, added });
 
 // ---------- profiles ----------
 // Everyone on this PC can have a profile with their own Continue watching, favourites and sort
@@ -531,6 +536,30 @@ function downloadPublicDns(url, ms = 300000, hops = 5) {
 const append = (target, source) => { for (const x of source) target.push(x); };
 const reason = e => String(e && e.message || e).replace(/https?:\/\/\S+/g, '[link]');
 
+// Every movie and show id in the library, each set to the same value.
+function libraryIds(value) {
+  const out = {};
+  for (const i of items) if (i.kind === 'movie') out[i.id] = value;
+  for (const s of shows.values()) out[s.id] = value;
+  return out;
+}
+const noteAdded = known => lib.noteAdded(known, Object.keys(libraryIds(0)), Date.now());
+const recentlyAdded = (limit = 24) => lib.newestAdded(added, id => {
+  const i = lookup(id);
+  return i && (i.kind === 'movie' || i.kind === 'show') ? i : null;
+}, limit);
+
+// Once a day the lists are fetched again in the background, so new titles show up in Recently
+// added without pressing Refresh library. Never while something is playing; after a failed try,
+// waits three hours.
+const LIBRARY_MAX_AGE = 24 * 3600000;
+function refreshIfStale() {
+  if (!config || !items.length || refreshing || playerOn || vlcOn > 0) return;
+  if (Date.now() - (status.loadedAt || 0) < LIBRARY_MAX_AGE || Date.now() - libraryTriedAt < 3 * 3600000) return;
+  libraryTriedAt = Date.now();
+  refresh().catch(() => { /* tried again later */ });
+}
+
 async function refresh() {
   if (!config) throw new Error('Add your playlist link first.');
   refreshing = true;
@@ -581,8 +610,13 @@ async function refreshLibrary() {
   append(entries, extras);
   append(entries, main.entries);
   stillCurrent();
+  // What was there before this load. Libraries saved before 1.6.0 kept no dates, so their titles
+  // count as already there and only titles new since then count as added now.
+  const known = added || (addedBaseline && items.length ? libraryIds(0) : null);
   index(lib.buildLibrary(entries));
   playlistEpg = main.epg;
+  added = noteAdded(known);
+  addedBaseline = true;
 
   // The guide waits until Live TV is opened. Listings already saved stay (channel ids are stable)
   // but count as stale, so opening Live TV fetches fresh ones.
@@ -917,8 +951,11 @@ const handlers = {
     const previous = config;
     config = { url, epgUrl, extra, userAgent: clean(input.userAgent), tmdbKey: previous ? previous.tmdbKey : '' };
     applyUserAgent();
+    // A different playlist: nothing in it counts as recently added.
+    const before = { added, addedBaseline };
+    if (!previous || previous.url !== url) { added = null; addedBaseline = false; }
     try { const s = await refresh(); saveSecret('config.bin', config); return s; }
-    catch (e) { config = previous; applyUserAgent(); throw e; }
+    catch (e) { config = previous; ({ added, addedBaseline } = before); applyUserAgent(); throw e; }
   },
   refresh,
   settings: () => ({ hasUrl: !!config, epgUrl: config?.epgUrl || '', extra: (config?.extra || []).join('\n'), userAgent: config?.userAgent || '', tmdb: metaStatus() }),
@@ -934,7 +971,7 @@ const handlers = {
   },
   async forget() {
     generation++;
-    config = null; guide = {}; playlistEpg = undefined; index([]);
+    config = null; guide = {}; playlistEpg = undefined; index([]); added = null;
     status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
     // Every profile and the sync settings go too. Downloaded files stay where they are.
     for (const p of profiles.list) fs.rmSync(file(userFile(p.id)), { force: true });
@@ -957,6 +994,7 @@ const handlers = {
     const rows = [
       { title: 'Continue watching', wide: true, items: cw },
       { title: 'Favourites', items: favList().map(lookup).filter(Boolean).map(view) },
+      { title: 'Recently added', items: recentlyAdded().map(view) },
       { title: 'Trending movies', items: trending('movie').slice(0, 24).map(view) },
       { title: 'Trending shows', items: trending('show').slice(0, 24).map(view) },
       { title: 'Newest movies', items: pool('movie', 'year').slice(0, 24).map(view) },
@@ -1204,6 +1242,7 @@ else {
       index(cached.items);
       guide = cached.guide;
       playlistEpg = cached.playlistEpg;
+      added = cached.added || null;
       status = { guideAt: 0, guideNote: '', ...cached.status };
       // 1.0.2 kept the guide's status line with the other notes.
       if (!('guideAt' in cached.status)) status.notes = status.notes.filter(n => !/^(Guide|No guide link)/.test(n));
@@ -1228,6 +1267,8 @@ else {
     // Sync shortly after start, every five minutes, and when the window comes back to the front.
     syncSoon(3000);
     setInterval(() => syncNow().catch(() => {}), 5 * 60000);
+    setTimeout(refreshIfStale, 2 * 60000);
+    setInterval(refreshIfStale, 30 * 60000);
     win.on('focus', () => { if (currentLink() && Date.now() - syncInfo.at > 60000) syncNow().catch(() => {}); });
   });
   app.on('window-all-closed', () => app.quit());
