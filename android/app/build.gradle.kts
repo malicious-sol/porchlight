@@ -9,6 +9,8 @@ plugins {
 // The end-to-end test points these at a fake TMDB; real builds use TMDB itself.
 val tmdbApi = (findProperty("porchlight.tmdbApi") as String?) ?: "https://api.themoviedb.org/3"
 val tmdbImages = (findProperty("porchlight.tmdbImages") as String?) ?: "https://image.tmdb.org/t/p/"
+// Sync talks to GitHub; the end-to-end test points it at a fake one.
+val githubApi = (findProperty("porchlight.githubApi") as String?) ?: "https://api.github.com"
 // Release signing comes from the CI secret; without it, release builds use the debug key.
 val keystore: String? = System.getenv("PORCHLIGHT_KEYSTORE")
 
@@ -21,10 +23,11 @@ android {
         minSdk = 23
         targetSdk = 36
         // Raise both for every release: installed copies update when versionCode goes up.
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "TMDB_API", "\"$tmdbApi\"")
         buildConfigField("String", "TMDB_IMAGES", "\"$tmdbImages\"")
+        buildConfigField("String", "GITHUB_API", "\"$githubApi\"")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/malicious-sol/porchlight/releases/download/tv/\"")
     }
 

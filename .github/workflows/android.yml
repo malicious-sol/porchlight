@@ -93,6 +93,7 @@ jobs:
           ./gradlew :app:assembleDebug --no-daemon --console=plain
           -Pporchlight.tmdbApi=http://10.0.2.2:8765/tmdb/3
           -Pporchlight.tmdbImages=http://10.0.2.2:8765/tmdb/img/
+          -Pporchlight.githubApi=http://10.0.2.2:8765/gh
       - name: Walk through the app in an Android TV emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:

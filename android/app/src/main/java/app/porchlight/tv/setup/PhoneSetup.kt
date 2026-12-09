@@ -22,7 +22,7 @@ class PhoneSetup(
     private val onSubmit: (Fields) -> String,
     fixedCode: String? = null,
 ) {
-    data class Fields(val url: String, val tmdbKey: String, val extra: String, val userAgent: String)
+    data class Fields(val url: String, val tmdbKey: String, val extra: String, val userAgent: String, val syncCode: String = "")
 
     val code: String = fixedCode ?: (SecureRandom().nextInt(900_000) + 100_000).toString()
     private var server: ServerSocket? = null
@@ -104,7 +104,7 @@ class PhoneSetup(
                 return 403 to page(form(fields["code"].orEmpty(), "That code does not match the one on the TV."))
             }
         }
-        val result = onSubmit(Fields(fields["url"].orEmpty().trim(), fields["tmdb"].orEmpty().trim(), fields["extra"].orEmpty().trim(), fields["ua"].orEmpty().trim()))
+        val result = onSubmit(Fields(fields["url"].orEmpty().trim(), fields["tmdb"].orEmpty().trim(), fields["extra"].orEmpty().trim(), fields["ua"].orEmpty().trim(), fields["sync"].orEmpty().trim()))
         return 200 to page(message(result))
     }
 
@@ -148,6 +148,7 @@ ${if (error.isNotEmpty()) "<p class=err>${esc(error)}</p>" else ""}
 <label>TMDB key <small>(optional: posters, genres and plots)</small><input name=tmdb></label>
 <label>Extra playlists <small>(optional, one link per line)</small><textarea name=extra rows=3></textarea></label>
 <label>User agent <small>(leave blank unless your provider asks for one)</small><input name=ua></label>
+<label>Sync code <small>(optional: from Porchlight on your PC, Settings, Sync. Starts with PL1-)</small><textarea name=sync rows=3 spellcheck=false autocapitalize=off></textarea></label>
 <button>Send to TV</button>
 </form>
 <p class=small>This page only works on your home network while Porchlight's setup screen is open. Links and keys are stored encrypted on the TV.</p>

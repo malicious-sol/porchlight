@@ -54,6 +54,13 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import app.porchlight.tv.Graph
+import app.porchlight.tv.People
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import app.porchlight.tv.data.Card
 import app.porchlight.tv.data.CardKind
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -145,6 +152,22 @@ fun AppRoot(graph: Graph, onExit: () -> Unit) {
         return
     }
 
+    // With two or more profiles, ask who's watching once each time Porchlight starts.
+    val people by graph.people.collectAsState()
+    val chosen by graph.chosen.collectAsState()
+    val p = people
+    if (p == null) {
+        Box(Modifier.fillMaxSize().background(Pal.bg))
+        return
+    }
+    if (p.list.size >= 2 && !chosen) {
+        BackHandler { onExit() }
+        Box(Modifier.fillMaxSize().background(Pal.bg).backGoesBack()) {
+            WhoIsWatching(p, onPick = { id -> graph.scope.launch { graph.switchProfile(id) } })
+        }
+        return
+    }
+
     BackHandler { if (!nav.back()) onExit() }
     val top = nav.top
     val key = nav.topKey
@@ -182,6 +205,69 @@ private fun Modifier.backGoesBack(): Modifier {
         else {
             if (e.type == KeyEventType.KeyUp && !e.nativeKeyEvent.isCanceled) dispatcher.onBackPressed()
             true
+        }
+    }
+}
+
+private val FACES = listOf(0xFFF2A93B, 0xFF7CC4A4, 0xFFE98A7A, 0xFF8FB3F0, 0xFFC9A2E6, 0xFFE6CF74, 0xFF7FCFD9, 0xFFF0A3C4)
+
+/** The same colour as on the desktop for the same name. */
+fun faceColour(name: String): Color {
+    var h = 7L
+    var i = 0
+    while (i < name.length) {
+        val c = name[i]
+        h = (h * 31 + c.code) and 0xFFFFFFFFL
+        i += if (c.isHighSurrogate() && i + 1 < name.length && name[i + 1].isLowSurrogate()) 2 else 1
+    }
+    return Color(FACES[(h % FACES.size).toInt()])
+}
+
+@Composable
+fun Face(name: String, size: Dp) {
+    Box(Modifier.size(size).background(faceColour(name), CircleShape), contentAlignment = Alignment.Center) {
+        Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Pal.onAccent, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun WhoIsWatching(people: People, onPick: (String) -> Unit) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Lamp(14.dp)
+            Spacer(Modifier.width(12.dp))
+            Text("Who's watching?", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(36.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp), horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.focusGroup()) {
+            for (row in people.list.chunked(4)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    for (pr in row) {
+                        Surface(
+                            onClick = { onPick(pr.id) },
+                            modifier = Modifier.width(150.dp).then(if (pr.id == people.current) Modifier.focusRequester(first) else Modifier),
+                            shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color.Transparent,
+                                contentColor = Pal.dim,
+                                focusedContainerColor = Pal.raise,
+                                focusedContentColor = Pal.text,
+                                pressedContainerColor = Pal.accent,
+                                pressedContentColor = Pal.onAccent,
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Face(pr.name, 88.dp)
+                                Spacer(Modifier.height(12.dp))
+                                Text(pr.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -1,10 +1,14 @@
-// A made-up IPTV provider and TMDB for the TV app's end-to-end test. Nothing here is real.
+// A made-up IPTV provider, TMDB and GitHub (for sync) for the TV app's end-to-end test. Nothing
+// here is real.
 // Usage: node fake-provider.js <port> <media dir with clip.ts and clip.mp4>
 // Lists follow the Apollo-style /api/list/USER/PASS layout the app recognises.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
+// The desktop app's sync code: what the TV writes must read back with it, and the other way round.
+const syncCore = require('../../src/sync-core');
 
 const [port, dir] = [+process.argv[2], process.argv[3]];
 const clipTs = fs.readFileSync(path.join(dir, 'clip.ts'));
@@ -117,14 +121,85 @@ function file(req, res, data, type) {
   res.end(data);
 }
 
+// ---------- GitHub (sync) ----------
+// Two people with made-up keys. Mason's PC already wrote a file: one favourite and one movie half
+// watched, so the TV should show both once it syncs.
+const REPO = 'tester/porchlight-sync', TOKEN = 'github_pat_FAKE';
+const people = {
+  mason: { person: 'a1a1a1a1a1a1', key: crypto.createHash('sha256').update('mason').digest('base64url'), name: 'Mason' },
+  dad: { person: 'd4d4d4d4d4d4', key: crypto.createHash('sha256').update('dad').digest('base64url'), name: 'Dad' },
+};
+const movieId = i => crypto.createHash('sha1').update(`movie|${movies[i]}|Movies ${i % 2 ? 2024 : 2025}`).digest('hex').slice(0, 16);
+const PC = 'pc0000000001';
+const files = new Map();   // path under the repo -> { sha, content (base64) }
+function putFile(key, bytes) {
+  const sha = crypto.createHash('sha1').update(bytes).update(String(Date.now() + Math.random())).digest('hex');
+  files.set(key, { sha, content: Buffer.from(bytes).toString('base64') });
+  return sha;
+}
+{
+  const now = Date.now();
+  const state = { progress: { [movieId(8)]: { pos: 1200, dur: 2700, done: false, at: now - 3600e3 } }, gone: {}, fav: { [movieId(5)]: { on: true, at: now - 7200e3 } } };
+  putFile(`people/${people.mason.person}/${PC}`, syncCore.encrypt(people.mason.key, syncCore.toFile(state, PC)));
+}
+function github(req, res, p, body) {
+  const send = (status, o, h = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...h }); res.end(o === undefined ? '' : JSON.stringify(o)); };
+  if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { message: 'Bad credentials' });
+  if (p === `/repos/${REPO}`) return send(200, { full_name: REPO, private: true });
+  let m = /^\/repos\/tester\/porchlight-sync\/git\/blobs\/(\w+)$/.exec(p);
+  if (m) {
+    const f = [...files.values()].find(x => x.sha === m[1]);
+    // GitHub wraps blob contents at 60 characters.
+    return f ? send(200, { sha: f.sha, encoding: 'base64', content: f.content.replace(/(.{60})/g, '$1\n') }) : send(404, { message: 'Not Found' });
+  }
+  m = /^\/repos\/tester\/porchlight-sync\/contents\/(.+)$/.exec(p);
+  if (!m) return send(404, { message: 'Not Found' });
+  const key = m[1];
+  if (req.method === 'PUT') {
+    const b = JSON.parse(body || '{}');
+    const old = files.get(key);
+    if (old && b.sha !== old.sha) return send(409, { message: 'sha mismatch' });
+    if (!old && b.sha) return send(422, { message: 'sha given for a new file' });
+    const sha = putFile(key, Buffer.from(b.content, 'base64'));
+    return send(old ? 200 : 201, { content: { sha, path: key } });
+  }
+  const f = files.get(key);
+  if (f) return send(200, { type: 'file', sha: f.sha, content: f.content });
+  const kids = [...files].filter(([k]) => k.startsWith(key + '/') && !k.slice(key.length + 1).includes('/'));
+  if (!kids.length) return send(404, { message: 'Not Found' });
+  const listing = kids.map(([k, v]) => ({ type: 'file', name: k.slice(key.length + 1), path: k, sha: v.sha }));
+  const etag = '"' + crypto.createHash('sha1').update(JSON.stringify(listing)).digest('hex') + '"';
+  if (req.headers['if-none-match'] === etag) return send(304, undefined, { ETag: etag });
+  return send(200, listing, { ETag: etag });
+}
+// What every device wrote, decrypted, for run.sh to check.
+function syncReport() {
+  const out = { ids: { favourite: movieId(5), halfWatched: movieId(8) }, files: {} };
+  for (const [k, f] of files) {
+    const who = Object.values(people).find(x => k.startsWith(`people/${x.person}/`));
+    try { out.files[k] = syncCore.fromFile(syncCore.decrypt(who.key, Buffer.from(f.content, 'base64'))); } catch (e) { out.files[k] = { error: String(e.message) }; }
+  }
+  return out;
+}
+
 const m3u = lines => ['#EXTM3U', ...lines].join('\n') + '\n';
 const log = [];
 
 http.createServer((req, res) => {
+  let body = '';
+  req.on('data', c => { body += c; });
+  req.on('end', () => handle(req, res, body));
+}).listen(port, '0.0.0.0', () => console.log('fake provider on', port));
+
+function handle(req, res, body) {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   log.push(`${req.method} ${p} ${req.headers['user-agent'] || ''}`);
   if (p === '/log') { res.end(log.join('\n')); return; }
+  if (p.startsWith('/gh/')) return github(req, res, p.slice(3), body);
+  let code = /^\/sync-code\/(\w+)$/.exec(p);
+  if (code && people[code[1]]) { res.end(syncCore.makeCode({ repo: REPO, token: TOKEN, ...people[code[1]] })); return; }
+  if (p === '/sync-report') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(syncReport())); return; }
   if (p.startsWith('/tmdb/3/')) return tmdb(res, p.slice(5), url.searchParams);
   let m = /^\/tmdb\/img\/(w\d+)\/[pb]\/(\d+)\.png$/.exec(p);
   if (m) { const [w, h] = sizes[m[1]] || [300, 450]; res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png(w, h, +m[2])); }
@@ -154,4 +229,4 @@ http.createServer((req, res) => {
   if (/^\/live\/user\/pass\/\d+\.ts$/.test(p)) return paced(res);
   if (/^\/(movie|series)\/user\/pass\/.+\.mp4$/.test(p)) return file(req, res, clipMp4, 'video/mp4');
   res.writeHead(404); res.end();
-}).listen(port, '0.0.0.0', () => console.log('fake provider on', port));
+}
