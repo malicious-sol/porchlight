@@ -1140,8 +1140,11 @@ async function openInVlc() {
   note('Opening in VLC…');
   await new Promise(resolve => setTimeout(resolve, 1000));   // give the provider a moment to notice
   if (playing !== item) return;
-  if (await api.vlc(item.id)) {
-    note('Playing in VLC.', el('button', { onclick: () => begin(item) }, 'Play here instead'));
+  const opened = await api.vlc(item.id);
+  if (opened) {
+    // Movies reach VLC through Porchlight, so closing Porchlight would stop them.
+    note(opened === 'relay' ? 'Playing in VLC. Keep Porchlight open while you watch (you can minimise it).' : 'Playing in VLC.',
+      el('button', { onclick: () => begin(item) }, 'Play here instead'));
   } else {
     note('Porchlight could not find VLC on this PC. If it is installed, show Porchlight where vlc.exe is.',
       el('button', { className: 'primary', onclick: async () => { if ((await api.vlcChoose()).path) openInVlc(); } }, 'Find vlc.exe…'),
