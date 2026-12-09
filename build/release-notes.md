@@ -1,3 +1,4 @@
-- **New "Recently added" row on Home.** Your provider's lists don't say when a movie or show was added, so Porchlight now remembers when each title first appears and shows the newest ones first.
-- Porchlight checks your lists for new movies and shows once a day in the background, never while something is playing (in Porchlight or VLC). You can still refresh by hand in Settings.
-- The row fills in from the first check after this update: titles added since your last refresh show up then, and new ones after each daily check.
+- **New: Sports.** Your provider's sports replays (the on-demand games Startup Show lists under Sports) now have their own page in the sidebar. The latest games come first, under the day they were played, and you can pick a league on the left, filter by team, star games, and pick up a game where you left off from Continue watching.
+- The replays list is small, so it is fetched again each time you open Sports and it is more than an hour old. The rest of the library is left as it is.
+- Live sports: the left column of Sports also lists your Live TV categories that are about sport, and opens them in Live TV.
+- Search finds sports replays too.

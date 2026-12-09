@@ -47,6 +47,16 @@ playlist names, or, for Apollo-style `/api/list/` links, the guide published bes
 The guide is only downloaded while Live TV is
 open, at most every 12 hours.
 
+## Sports
+
+Apollo-style providers publish sports replays as a list of their own (`/m3u8/events`, in pages).
+Porchlight loads it with the library and again when Sports is opened and the list is more than
+an hour old. Names often hold the day the game was played (`2026-12-08`, `Dec 8, 2026`,
+`08.12.2026` and similar); that day sorts the list and comes out of the title. The provider's
+category is the league; when every replay shares one category, a name prefix such as
+`NBA | ...` is used instead. Sports also links to the Live TV categories whose names are about
+sport. See `describeSports` in `src/lib.js`.
+
 ## Downloads
 
 Movies and episodes can be saved for offline viewing (Downloads in the sidebar). One file

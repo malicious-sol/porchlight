@@ -6,7 +6,7 @@ const names = ['summary', 'connect', 'refresh', 'settings', 'forget', 'home', 'g
   'profiles', 'switchProfile', 'addProfile', 'renameProfile', 'removeProfile',
   'syncStatus', 'syncNow', 'syncSetup', 'syncLink', 'syncUnlink', 'syncMakeCode', 'syncCode', 'syncForgetPerson', 'copy',
   'downloads', 'download', 'downloadSeason', 'downloadState', 'downloadPause', 'downloadResume', 'downloadRemove',
-  'downloadFolder', 'openDownloads', 'showDownload'];
+  'downloadFolder', 'openDownloads', 'showDownload', 'wantSports', 'liveSports'];
 contextBridge.exposeInMainWorld('api', {
   ...Object.fromEntries(names.map(n => [n, async arg => {
     const r = await ipcRenderer.invoke(n, arg);
@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('api', {
   onUpdate: fn => { ipcRenderer.on('update', (_e, u) => fn(u)); },
   // The guide finished downloading (or failed).
   onGuide: fn => { ipcRenderer.on('guide', () => fn()); },
+  // The sports replays were fetched again (or that failed).
+  onSports: fn => { ipcRenderer.on('sports', () => fn()); },
   // The window went in or out of full screen: true or false.
   onFullscreen: fn => { ipcRenderer.on('fullscreen', (_e, on) => fn(on)); },
   // The movie relay is waiting on a busy provider: { waiting, why }.

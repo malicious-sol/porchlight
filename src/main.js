@@ -35,7 +35,11 @@ let user = { progress: {}, gone: {}, fav: {}, prefs: {} };
 let device = {};                         // this PC's own choices: { downloadsFolder, vlcPath }
 let downloads = null;                    // see downloads.js
 const SORTS = ['added', 'year', 'az'];
-const DEFAULT_SORT = { movie: 'year', show: 'az' };
+const SPORT_SORTS = ['date', 'added', 'az'];
+const DEFAULT_SORT = { movie: 'year', show: 'az', sport: 'date' };
+// Sports replays are added every day: their list (a small one) is fetched again when Sports is
+// opened and it is more than an hour old, without reloading the whole library.
+const SPORTS_MAX_AGE = 3600000;
 // Pages Settings may open in the browser. Nothing else leaves the app.
 const LINKS = {
   'tmdb-api': 'https://www.themoviedb.org/settings/api',
@@ -56,6 +60,7 @@ let addedBaseline = true;                // false after the playlist link change
 let libraryTriedAt = 0;                  // last background check for new titles, see refreshIfStale
 let playlistEpg;                         // guide link named by the playlist itself; undefined until known
 let refreshing = false, guideJob = null;
+let sportsAt = 0, sportsNote = '', sportsJob = null, sportsTriedAt = 0;   // when the sports replays were fetched, or why not
 let generation = 0;                      // bumped when the library is replaced or forgotten, so late background work is dropped
 
 const file = name => path.join(app.getPath('userData'), name);
@@ -77,7 +82,12 @@ const saveUser = () => writeAtomic(userFile(profiles.current), JSON.stringify({ 
 const saveDevice = () => writeAtomic('device.json', JSON.stringify(device));
 const isFav = id => !!(user.fav[id] && user.fav[id].on);
 const favList = () => Object.entries(user.fav).filter(([, f]) => f.on).sort((a, b) => b[1].at - a[1].at).map(([id]) => id);
-const saveLibrary = () => saveSecret('library.bin', { items, guide, status, playlistEpg, added });
+// Sports replays have a file of their own, so fetching the latest ones does not rewrite the whole library.
+const saveSports = () => saveSecret('sports.bin', { items: items.filter(i => i.kind === 'sport'), at: sportsAt, note: sportsNote });
+function saveLibrary() {
+  saveSecret('library.bin', { items: items.filter(i => i.kind !== 'sport'), guide, status, playlistEpg, added });
+  saveSports();
+}
 
 // ---------- profiles ----------
 // Everyone on this PC can have a profile with their own Continue watching, favourites and sort
@@ -321,6 +331,7 @@ function index(list) {
     s.episodes.push(i);
   }
   for (const s of shows.values()) s.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+  lib.describeSports(items.filter(i => i.kind === 'sport'));
   metaIndex = new Map();
   const add = (k, id) => { const l = metaIndex.get(k); if (l) l.push(id); else metaIndex.set(k, [id]); };
   for (const i of items) if (i.kind === 'movie') add(MetaStore.titleKey('movie', metaName(i)), i.id);
@@ -341,7 +352,9 @@ function metaName(i) {
 const yearFor = i => lib.yearOf(i.name) || (i.kind === 'show'
   ? (metaFor(i) || {}).y || lib.yearOf(i.group)
   : lib.yearOf(i.group) || (metaFor(i) || {}).y) || 0;
-const metaFor = i => meta && i && i.kind !== 'live' ? meta.get(metaKind(i), metaName(i)) : null;
+// Only movies and shows are on TMDB: not channels or sports replays.
+const onTmdb = i => !!i && (i.kind === 'movie' || i.kind === 'series' || i.kind === 'show');
+const metaFor = i => meta && onTmdb(i) ? meta.get(metaKind(i), metaName(i)) : null;
 
 // Queues every movie and show that has no details yet: newest movies first, taking turns with
 // shows so both pages fill in together. Titles on screen jump ahead (see want).
@@ -536,6 +549,60 @@ function downloadPublicDns(url, ms = 300000, hops = 5) {
 const append = (target, source) => { for (const x of source) target.push(x); };
 const reason = e => String(e && e.message || e).replace(/https?:\/\/\S+/g, '[link]');
 
+// The provider's sports replays: /m3u8/events in pages (1, 2, ...) until a page brings nothing new,
+// or the whole list at once where pages are not offered.
+async function sportsEntries(base) {
+  const seen = new Set(), out = [];
+  let firstError = null;
+  for (let page = 1; page <= 30; page++) {
+    let r;
+    try { r = await playlist(`${base}/m3u8/events/${page}`, 'sport'); }
+    catch (e) { if (page === 1) firstError = e; break; }
+    const fresh = r.entries.filter(e => !seen.has(e.url));
+    if (!fresh.length) break;
+    fresh.forEach(e => seen.add(e.url));
+    append(out, fresh);
+  }
+  if (!out.length) {
+    try { append(out, (await playlist(base + '/m3u8/events', 'sport')).entries); }
+    catch (e) { throw firstError || e; }
+  }
+  return out;
+}
+
+// Sports opened: fetch the replays again if they are more than an hour old (at most every five
+// minutes after a failure). The rest of the library stays as it is. true while it downloads.
+function refreshSportsIfStale() {
+  if (sportsJob) return true;
+  const base = config && lib.apiListBase(config.url);
+  if (!base || !items.length || refreshing) return false;
+  if (Date.now() - sportsAt < SPORTS_MAX_AGE || Date.now() - sportsTriedAt < 5 * 60000) return false;
+  sportsTriedAt = Date.now();
+  const gen = generation;
+  sportsJob = (async () => {
+    let fresh;
+    try { fresh = lib.buildLibrary(await sportsEntries(base)); }
+    catch (e) {
+      if (gen !== generation) return;
+      const had = items.some(i => i.kind === 'sport') && sportsAt;
+      sportsNote = `Sports replays could not be fetched: ${reason(e)}.${had ? ` Showing the ones from ${new Date(sportsAt).toLocaleString()}.` : ''}`;
+      return;
+    }
+    if (gen !== generation || refreshing) return;
+    // Links already in the library as something else stay as they are.
+    const rest = items.filter(i => i.kind !== 'sport');
+    const taken = new Set(rest.map(i => i.url));
+    index([...rest, ...fresh.filter(i => !taken.has(i.url))]);
+    sportsAt = Date.now();
+    sportsNote = '';
+    saveSports();
+  })().catch(() => { /* noted above */ }).finally(() => {
+    sportsJob = null;
+    if (win && !win.isDestroyed()) win.webContents.send('sports');
+  });
+  return true;
+}
+
 // Every movie and show id in the library, each set to the same value.
 function libraryIds(value) {
   const out = {};
@@ -570,6 +637,7 @@ async function refreshLibrary() {
   const gen = ++generation;
   const stillCurrent = () => { if (gen !== generation) throw new Error('Stopped because your login was changed or removed.'); };
   const notes = [], entries = [];
+  let sportsFetched = 0, sportsFailed = '';
   const main = await playlist(config.url).catch(e => { throw new Error('Could not load the playlist: ' + reason(e)); });
   if (!main.entries.length) throw new Error('That link did not return any channels. Check it and try again.');
 
@@ -601,6 +669,10 @@ async function refreshLibrary() {
       } catch { /* already noted above */ }
     }
     notes.push(`TV episodes: ${count}`);
+    try {
+      append(extras, await sportsEntries(base));
+      sportsFetched = Date.now();
+    } catch (e) { sportsFailed = `Sports replays could not be fetched: ${reason(e)}.`; }
   }
   for (const [n, url] of (config.extra || []).entries()) {
     try { append(extras, (await playlist(url)).entries); }
@@ -622,6 +694,8 @@ async function refreshLibrary() {
   // but count as stale, so opening Live TV fetches fresh ones.
   status.guideAt = 0;
   status = { ...status, loadedAt: Date.now(), notes };
+  sportsAt = sportsFetched;
+  sportsNote = sportsFailed;
   saveLibrary();
   lookUpAll();
   return summary();
@@ -707,8 +781,9 @@ function summary() {
     canRemember: canEncrypt(),
     loadedAt: status.loadedAt,
     guideAt: status.guideAt,
-    notes: [...status.notes, status.guideNote].filter(Boolean),
-    counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size },
+    notes: [...status.notes, sportsNote, status.guideNote].filter(Boolean),
+    counts: { live: items.filter(i => i.kind === 'live').length, movie: items.filter(i => i.kind === 'movie').length, show: shows.size,
+      sport: items.filter(i => i.kind === 'sport').length },
     pictures: {
       live: items.filter(i => i.kind === 'live' && i.logo).length,
       movie: items.filter(i => i.kind === 'movie' && i.logo).length,
@@ -720,14 +795,15 @@ function summary() {
 // Only what the screen needs. Stream links stay in this process until something is played.
 function view(i) {
   const fav = isFav(i.id);
-  const m = i.kind !== 'live' && i.kind !== 'series' ? metaFor(i) : null;
-  const logo = i.logo || (i.kind !== 'live' && meta && meta.poster(m || metaFor(i))) || '';
+  const m = i.kind !== 'series' ? metaFor(i) : null;
+  const logo = i.logo || (onTmdb(i) && meta && meta.poster(m || metaFor(i))) || '';
   // Shown when the pointer rests on a poster.
   const extra = m ? { rating: m.r || null, genres: meta.genreNames(metaKind(i), m).slice(0, 2) } : {};
   if (i.kind === 'show') return { id: i.id, kind: 'show', name: i.name, logo, year: yearFor(i) || null, count: i.episodes.length, fav, ...extra };
   const v = { id: i.id, kind: i.kind, name: i.name, logo, group: i.group, fav, ...extra };
   if (i.kind === 'movie') v.year = yearFor(i) || null;
   if (i.kind === 'series') Object.assign(v, { show: i.show, showId: i.showId, season: i.season, episode: i.episode });
+  if (i.kind === 'sport') Object.assign(v, { title: i.title || i.name, league: i.league || i.group, when: i.when || 0 });
   if (i.kind === 'live') {
     const now = Date.now(), list = guide[i.id] || [];
     v.now = list.find(p => p.start <= now && p.stop > now) || null;
@@ -742,11 +818,23 @@ function view(i) {
 
 function pool(kind, sort) {
   const base = kind === 'show' ? [...shows.values()] : items.filter(i => i.kind === kind);
+  if (kind === 'sport') {
+    if (sort !== 'date' && sort !== 'az') return base;
+    // Games move from "upcoming" to played as days pass, so the date order is kept for an hour at most.
+    const key = `sport|${sort}|${sort === 'date' ? Math.floor(Date.now() / 3600000) : ''}`;
+    if (!sortedCache.has(key)) {
+      for (const k of sortedCache.keys()) if (k.startsWith(`sport|${sort}|`)) sortedCache.delete(k);
+      sortedCache.set(key, lib.sortSports(base, sort));
+    }
+    return sortedCache.get(key);
+  }
   if (kind === 'live' || !SORTS.includes(sort) || sort === 'added') return base;
   const key = `${kind}|${sort}`;
   if (!sortedCache.has(key)) sortedCache.set(key, lib.sortTitles(base, sort, yearFor));
   return sortedCache.get(key);
 }
+// Sports replays are filed by league; everything else by the provider's category.
+const groupOf = i => (i.kind === 'sport' ? i.league || i.group : i.group);
 const lookup = id => byId.get(id) || shows.get(id);
 
 function nextEpisode(item) {
@@ -973,13 +1061,14 @@ const handlers = {
     generation++;
     config = null; guide = {}; playlistEpg = undefined; index([]); added = null;
     status = { loadedAt: 0, notes: [], guideAt: 0, guideNote: '' };
+    sportsAt = 0; sportsNote = ''; sportsTriedAt = 0;
     // Every profile and the sync settings go too. Downloaded files stay where they are.
     for (const p of profiles.list) fs.rmSync(file(userFile(p.id)), { force: true });
     profiles = { current: 'main', list: [{ id: 'main', name: 'Me' }] };
     user = loadUser('main');
     syncCfg = { device: syncCfg.device, owner: null, people: [], links: {} };
     syncMemo = {};
-    for (const n of ['config.bin', 'library.bin', 'user.json', 'profiles.json', 'sync.bin', 'sync.json']) fs.rmSync(file(n), { force: true });
+    for (const n of ['config.bin', 'library.bin', 'sports.bin', 'user.json', 'profiles.json', 'sync.bin', 'sync.json']) fs.rmSync(file(n), { force: true });
     meta.setKey('');
     meta.clear();
     await ses.clearCache();
@@ -1005,7 +1094,7 @@ const handlers = {
   },
   groups(kind) {
     const m = new Map();
-    for (const i of pool(kind)) m.set(i.group, (m.get(i.group) || 0) + 1);
+    for (const i of pool(kind)) m.set(groupOf(i), (m.get(groupOf(i)) || 0) + 1);
     const list = [...m].map(([name, count]) => ({ name, count }));
     if (kind === 'live') return list;                        // live keeps the provider's order
     // Some providers file every show under its own name, which makes no useful category.
@@ -1013,7 +1102,7 @@ const handlers = {
     return lib.sortGroups(list);
   },
   genres(kind) {
-    if (!meta || kind === 'live') return [];
+    if (!meta || kind === 'live' || kind === 'sport') return [];
     const counts = new Map();
     for (const i of pool(kind)) for (const g of new Set((metaFor(i) || {}).g)) counts.set(g, (counts.get(g) || 0) + 1);
     const names = meta.data.genres[kind === 'movie' ? 'movie' : 'tv'] || {};
@@ -1022,7 +1111,7 @@ const handlers = {
   },
   list({ kind, group, genre, query, favourites, sort, offset = 0, limit = 120 }) {
     let l = pool(kind, sort);
-    if (group) l = l.filter(i => i.group === group);
+    if (group) l = l.filter(i => groupOf(i) === group);
     if (genre) l = l.filter(i => ((metaFor(i) || {}).g || []).includes(+genre));
     if (favourites) l = l.filter(i => isFav(i.id));
     if (query) {
@@ -1037,12 +1126,20 @@ const handlers = {
   },
   details(id) {
     const i = lookup(id);
-    return i && i.kind !== 'live' ? details(i) : null;
+    return onTmdb(i) ? details(i) : null;
   },
   // Titles on screen without details are looked up first.
   want(ids) {
     if (!meta || !config || !config.tmdbKey) return;
-    meta.want(ids.map(lookup).filter(i => i && i.kind !== 'live').map(i => [metaKind(i), metaName(i)]), true);
+    meta.want(ids.map(lookup).filter(onTmdb).map(i => [metaKind(i), metaName(i)]), true);
+  },
+  // Sports is open: fetch the latest replays if the list is old. true while it downloads.
+  wantSports: () => refreshSportsIfStale(),
+  // Live TV categories about sport, in the provider's order.
+  liveSports() {
+    const m = new Map();
+    for (const i of items) if (i.kind === 'live' && lib.isSportsCategory(i.group)) m.set(i.group, (m.get(i.group) || 0) + 1);
+    return [...m].map(([name, count]) => ({ name, count }));
   },
   guide: id => (guide[id] || []).filter(p => p.stop > Date.now()).slice(0, 12),
   // Live TV is open: fetch the guide if it is missing or old. true while it downloads.
@@ -1096,9 +1193,11 @@ const handlers = {
     user.progress[id] = { pos: position, dur: duration, done, at: Date.now() };
     saveUser();
   },
-  prefs: () => ({ 'sort.movie': DEFAULT_SORT.movie, 'sort.show': DEFAULT_SORT.show, ...user.prefs }),
+  prefs: () => ({ 'sort.movie': DEFAULT_SORT.movie, 'sort.show': DEFAULT_SORT.show, 'sort.sport': DEFAULT_SORT.sport, ...user.prefs }),
   setPref({ key, value }) {
-    const ok = /^sort\.(movie|show)$/.test(key) ? SORTS.includes(value) : key === 'sidebar' && ['full', 'icons'].includes(value);
+    const ok = /^sort\.(movie|show)$/.test(key) ? SORTS.includes(value)
+      : key === 'sort.sport' ? SPORT_SORTS.includes(value)
+        : key === 'sidebar' && ['full', 'icons'].includes(value);
     if (!ok) throw new Error('Unknown setting.');
     user.prefs = { ...user.prefs, [key]: value };
     saveUser();
@@ -1239,7 +1338,9 @@ else {
     });
     const cached = config && loadSecret('library.bin');
     if (cached) {
-      index(cached.items);
+      const sports = loadSecret('sports.bin');
+      index(sports ? [...cached.items.filter(i => i.kind !== 'sport'), ...sports.items] : cached.items);
+      if (sports) { sportsAt = sports.at || 0; sportsNote = sports.note || ''; }
       guide = cached.guide;
       playlistEpg = cached.playlistEpg;
       added = cached.added || null;

@@ -121,8 +121,9 @@ describe('syncOnce', () => {
     tvMemo = (await syncOnce(gh, LINK, 'tv', tv, tvMemo)).memo;
     await syncOnce(gh, LINK, 'pc', pc, r.memo);
     assert.equal(pc.progress.m1, undefined);
-    // Files are unreadable without the key.
-    for (const f of gh.files.values()) assert.doesNotMatch(f.bytes.toString('latin1'), /m1|e1|show1/);
+    // Files are unreadable without the key. Look for words of five letters or more:
+    // two-letter ids like "e1" turn up in random encrypted bytes now and then.
+    for (const f of gh.files.values()) assert.doesNotMatch(f.bytes.toString('latin1'), /progress|show1|"pos"/);
   });
   test('a file made with another key is skipped, not fatal', async () => {
     const gh = fakeGitHub();
