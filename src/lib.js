@@ -258,4 +258,23 @@ function apiGuideUrls(url) {
   return [epg + '/lite.xml.gz', epg + '/full.xml.gz'];
 }
 
-module.exports = { looseKeys, abroad, apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups };
+// When titles first turned up, for Recently added: { id: ms }. With nothing known yet, every id
+// counts as already there (0). Otherwise ids not seen before count as added now. Ids that left
+// the lists keep their entry, so one load that missed a list does not make them all new again.
+function noteAdded(known, ids, now) {
+  const out = known ? { ...known } : {};
+  for (const id of ids) if (!(id in out)) out[id] = known ? now : 0;
+  return out;
+}
+// The most recently added titles still in the library, newest first. find(id) returns the title
+// or null.
+function newestAdded(added, find, limit = 24) {
+  const out = [];
+  for (const [id] of Object.entries(added || {}).filter(([, at]) => at > 0).sort((a, b) => b[1] - a[1])) {
+    const i = find(id);
+    if (i && out.push(i) === limit) break;
+  }
+  return out;
+}
+
+module.exports = { looseKeys, abroad, apiGuideUrl, apiGuideUrls, parseM3U, buildLibrary, parseXmltv, parseEpisode, apiListBase, xmlTime, norm, yearOf, sortTitles, sortGroups, noteAdded, newestAdded };
