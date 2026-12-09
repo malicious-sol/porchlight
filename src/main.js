@@ -6,6 +6,7 @@ const https = require('https');
 const dns = require('dns');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const os = require('os');
 const lib = require('./lib');
 const { MetaStore } = require('./meta');
 const { createRelay } = require('./relay');
@@ -1072,14 +1073,17 @@ const handlers = {
     }
     const next = nextEpisode(i);
     if (savedUrl) return { ...view(i), url: savedUrl, local: savedUrl, offline: true, position, nextId: next ? next.id : null };
+    const pausing = !!downloads && downloads.list().some(j => j.state === 'running');
     playerOn = true;
     holdDownloads();
+    if (relay) relay.note(`Play pressed for a ${i.kind === 'series' ? 'episode' : i.kind}${pausing ? ' (paused a download)' : ''}`);
     // Movies and episodes play through the local relay, which rides out a busy provider after a seek.
     const local = relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
     return { ...view(i), url: i.url, local, position, nextId: next ? next.id : null };
   },
   // The player closed: downloads carry on, and the new progress is shared.
   stopped() {
+    if (relay) relay.note('Player window closed');
     playerOn = false;
     holdDownloads();
     syncSoon(1500);
@@ -1118,26 +1122,48 @@ const handlers = {
     const from = i.kind !== 'live' && p && !p.done && p.pos > 5 ? [`--start-time=${Math.floor(p.pos)}`] : [];
     // Movies and episodes go through the relay: VLC asks for a new spot before closing the old
     // connection, which a provider that allows one connection turns away (VLC then shows no picture).
-    const relayed = !saved && relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url) : null;
+    const relayed = !saved && relay && i.kind !== 'live' && /^https?:/i.test(i.url) ? relay.url(i.id, i.url, 'vlc') : null;
     const agent = saved || relayed ? [] : ['--http-user-agent', config?.userAgent || DEFAULT_UA];
     const title = String(i.kind === 'series' && i.show ? `${i.show} S${i.season}E${i.episode}` : i.name || '').replace(/\s*\((19|20)\d\d\)\s*$/, '');
     const usesProvider = !saved;
     if (usesProvider) { vlcOn++; holdDownloads(); }
+    if (relay) relay.note(`VLC opened for a ${i.kind === 'series' ? 'episode' : i.kind}${saved ? ' (downloaded copy)' : relayed ? ' through the relay' : ' straight from the provider'}${from.length ? ', resuming' : ''}`);
     // Downloads wait until VLC is closed, since it uses the provider's connection.
     execFile(exe, [...agent, ...from, ...(title ? [`--meta-title=${title}`] : []), saved || relayed || i.url], () => {
       if (usesProvider) { vlcOn--; holdDownloads(); }
+      if (relay) relay.note('VLC closed');
     });
     return relayed ? 'relay' : true;
   },
-  vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath }),
+  vlcStatus: async () => ({ path: await vlcPath(), chosen: !!device.vlcPath, always: !!device.vlcAlways }),
+  // Settings: play movies and episodes in VLC straight away, so Porchlight never opens a
+  // connection of its own first (many accounts allow one at a time).
+  vlcAlways(on) {
+    device.vlcAlways = !!on;
+    saveDevice();
+    return device.vlcAlways;
+  },
+  // Status codes, timings and sizes of the last connections to the provider, without links,
+  // for when playback misbehaves.
+  async playbackReport() {
+    const exe = await vlcPath();
+    const lines = [
+      `Porchlight ${app.getVersion()} on Windows ${os.release()}`,
+      `VLC: ${exe ? 'found' : 'not found'}${device.vlcAlways ? ', movies open in VLC straight away' : ''}`,
+      `Downloads: ${downloads ? downloads.list().filter(j => j.state === 'running').length : 0} running`,
+      '',
+      ...(relay ? relay.history() : ['(the relay did not start)']),
+    ];
+    return lines.join('\n').replace(/https?:\/\/\S+/g, '[link]');
+  },
   // Settings: point at vlc.exe by hand.
   async vlcChoose() {
     const r = await dialog.showOpenDialog(win, { title: 'Find vlc.exe', properties: ['openFile'], filters: [{ name: 'VLC', extensions: ['exe'] }] });
-    if (r.canceled || !r.filePaths[0]) return { path: await vlcPath(), chosen: !!device.vlcPath };
+    if (r.canceled || !r.filePaths[0]) return { path: await vlcPath(), chosen: !!device.vlcPath, always: !!device.vlcAlways };
     if (!/(^|[\\/])vlc\.exe$/i.test(r.filePaths[0])) throw new Error('Pick vlc.exe. It is in the folder VLC was installed to.');
     device.vlcPath = r.filePaths[0];
     saveDevice();
-    return { path: device.vlcPath, chosen: true };
+    return { path: device.vlcPath, chosen: true, always: !!device.vlcAlways };
   },
   fullscreen(on) { win.setFullScreen(on ?? !win.isFullScreen()); },
   isFullscreen: () => win.isFullScreen(),
