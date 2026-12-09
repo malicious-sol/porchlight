@@ -1,4 +1,4 @@
-- **New: Sports.** Your provider's sports replays (the on-demand games Startup Show lists under Sports) now have their own page in the sidebar. The latest games come first, under the day they were played, and you can pick a league on the left, filter by team, star games, and pick up a game where you left off from Continue watching.
-- The replays list is small, so it is fetched again each time you open Sports and it is more than an hour old. The rest of the library is left as it is.
-- Live sports: the left column of Sports also lists your Live TV categories that are about sport, and opens them in Live TV.
-- Search finds sports replays too.
+- **A cleaner window.** The grey Windows title bar is gone. Porchlight now draws its own, in the same dark colour as the sidebar, with the lamp and name at the left and the usual minimise, maximise and close buttons at the right. Drag it to move the window and double-click it to maximise, as before. Hovering over maximise still shows Windows' snap layouts.
+- The page now sits inside the sidebar and title bar with a softly rounded corner, and the title greys out while another window is in front, like other apps.
+- The player's bar moves up into the title bar, so movies get a little more room. In full screen the window buttons go away and the bar still hides itself.
+- Fixed: after using the video's own full screen button, pressing Esc left the picture covering the window. It now goes back to the normal player.

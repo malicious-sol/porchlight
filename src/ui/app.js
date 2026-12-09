@@ -1331,9 +1331,13 @@ function wake() {
   awakeTimer = setTimeout(() => $('#player').classList.remove('awake'), 2500);
 }
 function setFull(on) {
+  document.body.classList.toggle('fullscreen', on);
   $('#player').classList.toggle('full', on);
   $('#full').textContent = on ? 'Exit full screen' : 'Full screen';
   if (on) wake();
+  // After the video's own full screen button, Esc or Exit full screen shrinks the window but left
+  // the picture covering it, title bar and all: take the picture out of full screen too.
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 api.onFullscreen(setFull);
 api.isFullscreen().then(setFull);
@@ -1353,6 +1357,11 @@ document.querySelectorAll('#nav button[data-page]').forEach(b => {
   b.onclick = () => go(b.dataset.page);
   b.prepend(icon(b.dataset.page));
 });
+
+// The title bar greys out, like other windows', while another window is in front.
+window.addEventListener('focus', () => document.body.classList.remove('away'));
+window.addEventListener('blur', () => document.body.classList.add('away'));
+document.body.classList.toggle('away', !document.hasFocus());
 
 // The sidebar can shrink to icons only (it does by itself in narrow windows).
 function setSidebar(icons) {

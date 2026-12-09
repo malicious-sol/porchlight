@@ -1283,6 +1283,10 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 600,
     backgroundColor: '#14120f', title: 'Porchlight', autoHideMenuBar: true,
+    // No grey Windows title bar: the page draws its own (#titlebar in style.css, same colour and
+    // height) and Windows keeps its own minimise, maximise (with snap layouts) and close buttons.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#1d1a16', symbolColor: '#f4efe6', height: 40 },
     webPreferences: { preload: path.join(__dirname, 'preload.js'), partition: PARTITION, contextIsolation: true, sandbox: true },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

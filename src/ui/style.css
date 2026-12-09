@@ -1,7 +1,8 @@
-:root { --bg:#14120f; --panel:#1d1a16; --raise:#28241e; --line:#35302a; --text:#f4efe6; --dim:#a59c8d; --accent:#f2a93b; color-scheme:dark; }
+:root { --bg:#14120f; --panel:#1d1a16; --raise:#28241e; --line:#35302a; --text:#f4efe6; --dim:#a59c8d; --accent:#f2a93b; --tb:40px; color-scheme:dark; }
 * { box-sizing:border-box; margin:0; padding:0; }
 [hidden] { display:none !important; }
-body { display:flex; height:100vh; overflow:hidden; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
+/* The window: our own title bar across the top, then the sidebar and the page. */
+body { display:grid; grid-template:var(--tb) minmax(0,1fr) / auto minmax(0,1fr); height:100vh; overflow:hidden; background:var(--panel); color:var(--text); font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
 button, input, textarea, select { font:inherit; color:inherit; }
 button { cursor:pointer; background:var(--raise); border:1px solid var(--line); border-radius:8px; padding:8px 14px; }
 button:hover { border-color:var(--accent); }
@@ -12,7 +13,7 @@ input, textarea { width:100%; background:var(--panel); border:1px solid var(--li
 textarea { resize:none; field-sizing:content; min-height:calc(3lh + 22px); max-height:calc(8lh + 22px); }
 /* The sidebar: icons keep the same place whether it is open or shrunk to icons only. Every button
    has the same 11 px before its icon, which also centres the icon in the 68 px icons-only bar. */
-#nav { width:200px; flex:none; overflow:hidden; display:flex; flex-direction:column; gap:4px; padding:18px 12px; background:var(--panel); border-right:1px solid var(--line); transition:width .18s ease; }
+#nav { grid-row:2; width:200px; overflow:hidden; display:flex; flex-direction:column; gap:4px; padding:8px 12px 18px; background:var(--panel); transition:width .18s ease; }
 #nav > button { position:relative; display:flex; align-items:center; gap:12px; min-height:40px; padding:8px 11px; white-space:nowrap; text-align:left; background:none; border-color:transparent; color:var(--dim); }
 #nav > button:hover { color:var(--text); }
 .icon { width:18px; height:18px; flex:none; }
@@ -25,10 +26,19 @@ textarea { resize:none; field-sizing:content; min-height:calc(3lh + 22px); max-h
   font-size:10px; font-weight:700; line-height:17px; text-align:center; }
 .avatar { width:20px; height:20px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#1c1405; }
 #nav #updateBar button { width:100%; margin-top:8px; text-align:center; background:var(--accent); border-color:var(--accent); color:#1c1405; font-weight:600; }
-.brand { display:flex; align-items:center; gap:12px; flex:none; height:44px; margin-bottom:8px; padding:0 12px; font-weight:700; font-size:17px; white-space:nowrap; }
-/* The lamp sits in a 20 px slot, centred on the same line as the icons below it. */
-.lamp { flex:none; width:12px; height:12px; margin:0 4px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px 3px #f2a93b88; }
-main { flex:1; min-width:0; display:flex; flex-direction:column; }
+/* The title bar, in the sidebar's colour. Windows draws its minimise, maximise and close buttons
+   at the right end in the same colour (main.js), and dragging or double-clicking the bar moves or
+   maximises the window as usual. The name greys out while another window is in front. */
+#titlebar { grid-column:1/-1; display:flex; align-items:center; gap:12px; min-width:0; padding-left:24px; white-space:nowrap; overflow:hidden;
+  font-size:14px; font-weight:700; letter-spacing:.01em; user-select:none; -webkit-app-region:drag; transition:color .15s; }
+body.away #titlebar { color:var(--dim); }
+body.away #titlebar .lamp { box-shadow:none; opacity:.55; }
+body.fullscreen #titlebar { -webkit-app-region:no-drag; }
+/* The lamp sits in a 20 px slot, centred on the same line as the sidebar icons below it. */
+.lamp { flex:none; width:12px; height:12px; margin:0 4px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px 3px #f2a93b88; transition:box-shadow .15s, opacity .15s; }
+/* The page sits inside the sidebar and title bar, with a rounded corner where they meet. */
+main { grid-row:2; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--bg);
+  border:solid var(--line); border-width:1px 0 0 1px; border-top-left-radius:12px; }
 .scroll { overflow:auto; flex:1; min-height:0; }
 .page { padding:24px 28px; }
 h1 { font-size:22px; margin-bottom:14px; }
@@ -96,7 +106,11 @@ progress::-webkit-progress-value { background:var(--accent); }
 .form small { display:block; color:var(--dim); margin-top:4px; }
 .form .actions { display:flex; gap:10px; margin-top:20px; flex-wrap:wrap; }
 #player { position:fixed; inset:0; z-index:10; background:#000; display:flex; flex-direction:column; }
-#player header { display:flex; gap:10px; align-items:center; padding:10px 14px; background:var(--panel); }
+/* The player covers the window, title bar too: its bar takes the title bar's place (and moves the
+   window), leaving room at the right for the window's buttons. */
+#player header { flex:none; display:flex; gap:8px; align-items:center; height:var(--tb); background:var(--panel); -webkit-app-region:drag;
+  padding:0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)) + 8px) 0 8px; }
+#player header button { -webkit-app-region:no-drag; padding:5px 12px; }
 #player.live video::-webkit-media-controls-timeline,
 #player.live video::-webkit-media-controls-current-time-display,
 #player.live video::-webkit-media-controls-time-remaining-display { display:none; }
@@ -105,8 +119,8 @@ progress::-webkit-progress-value { background:var(--accent); }
 #playing { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #video { flex:1; min-height:0; width:100%; background:#000; }
 /* Full screen: the bar floats over the picture and only shows while the mouse moves. */
-#player.full header { position:absolute; top:0; left:0; right:0; z-index:1; background:linear-gradient(#000c, #0000); padding-bottom:28px;
-  opacity:0; pointer-events:none; transition:opacity .25s; }
+#player.full header { position:absolute; top:0; left:0; right:0; z-index:1; height:auto; background:linear-gradient(#000c, #0000); padding:10px 14px 28px;
+  opacity:0; pointer-events:none; transition:opacity .25s; -webkit-app-region:no-drag; }
 #player.full.awake header { opacity:1; pointer-events:auto; }
 #player.full:not(.awake) { cursor:none; }
 #playerNote { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); max-width:440px; text-align:center; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px; }
@@ -244,7 +258,7 @@ body.icons #nav #updateBar button::before { content:"↻"; font-size:17px; line-
 .dl.done .thumb { cursor:pointer; }
 
 /* Who's watching? */
-#picker { position:fixed; inset:0; z-index:15; background:radial-gradient(circle at 50% 30%, #241f19, var(--bg) 70%); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:34px; }
+#picker { position:fixed; inset:var(--tb) 0 0; z-index:15; background:radial-gradient(circle at 50% 30%, #241f19, var(--bg) 70%); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:34px; }
 #picker h1 { font-size:32px; margin:0; }
 .people { display:flex; gap:28px; flex-wrap:wrap; justify-content:center; max-width:900px; }
 .person { display:flex; flex-direction:column; align-items:center; gap:12px; background:none; border:0; padding:6px; color:var(--dim); font-size:16px; }
